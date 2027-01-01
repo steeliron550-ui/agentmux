@@ -279,6 +279,106 @@ func (r *sessionRecord) toSessionState() SessionState {
 	}
 }
 
+func (m *Machine) UnreadCount() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.unreadCountLocked()
+}
+
+func (m *Machine) unreadCountLocked() int {
+	count := 0
+	for _, rec := range m.records {
+		if rec.hidden {
+			continue
+		}
+		if rec.state == StateWaitingInput || rec.unreadDone {
+			count++
+		}
+	}
+	return count
+}
+
+func (m *Machine) isFocusedLocked(rec *sessionRecord) bool {
+	if rec == nil {
+		return false
+	}
+	for _, ft := range m.focusClients {
+		if ft.tmuxSessionID != "" && rec.tmuxSessionID != "" && ft.tmuxSessionID == rec.tmuxSessionID {
+			return true
+		}
+		if ft.avSessionID != "" && rec.avSessionID != "" && ft.avSessionID == rec.avSessionID {
+			return true
+		}
+		if ft.nodeKey != "" && rec.nodeKey != "" && ft.nodeKey == rec.nodeKey {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Machine) applyTransitionLocked(rec *sessionRecord, newState, newDetail string, newUnread bool) *SSEEvent {
+	now := m.now()
+	changed := rec.state != newState || rec.detail != newDetail || rec.unreadDone != newUnread
+	rec.state = newState
+	rec.detail = newDetail
+	rec.unreadDone = newUnread
+	rec.updatedAt = now
+	if newState == StateWorking {
+		rec.lastOutputAt = now
+	}
+
+	if !changed {
+		return nil
+	}
+
+	key := rec.nodeKey
+	if key == "" && rec.tmuxSessionID != "" {
+		key = "tmux:" + rec.tmuxSessionID
+	} else if key == "" && rec.avSessionID != "" {
+		key = "av:" + rec.avSessionID
+	}
+
+	if m.store != nil && key != "" {
+		row := store.RuntimeState{
+			SessionKey:    key,
+			AVSessionID:   rec.avSessionID,
+			TmuxSessionID: rec.tmuxSessionID,
+			AgentType:     rec.agentType,
+			ProfileID:     rec.profileID,
+			State:         rec.state,
+			Detail:        rec.detail,
+			UnreadDone:    rec.unreadDone,
+		}
+		if row.AgentType == "" {
+			row.AgentType = "other"
+		}
+		select {
+		case m.persistCh <- row:
+		default:
+			// Drop oldest or skip if channel saturated so hook handler stays <50ms
+		}
+	}
+
+	shouldNotify := newState == StateWaitingInput || newState == StateDone
+	return &SSEEvent{
+		Event: "state_changed",
+		Data: StateChangedPayload{
+			NodeKey:       key,
+			TmuxSessionID: rec.tmuxSessionID,
+			AVSessionID:   rec.avSessionID,
+			Title:         rec.title,
+			Project:       rec.project,
+			ProfileID:     rec.profileID,
+			State:         rec.state,
+			Detail:        rec.detail,
+			UnreadDone:    rec.unreadDone,
+			UnreadCount:   m.unreadCountLocked(),
+			ShouldNotify:  shouldNotify,
+			Timestamp:     now.Format(time.RFC3339Nano),
+		},
+	}
+}
+
 // --- SSE Broker ---
 
 func (m *Machine) Subscribe() (uint64, <-chan SSEEvent, func()) {
