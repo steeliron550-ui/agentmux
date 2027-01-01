@@ -261,3 +261,26 @@ func TestAGYParseHook(t *testing.T) {
 		t.Fatalf("unexpected error Stop signal: %+v", sigErr)
 	}
 }
+
+func TestRegistryFallbackAndClaude(t *testing.T) {
+	procRoot := t.TempDir()
+	reg := NewRegistry(
+		NewAGYProvider(AGYOptions{ProcRoot: procRoot}),
+		NewClaudeProvider(procRoot),
+	)
+
+	detShell, err := reg.InspectPane("zsh", 0, "zsh")
+	if err != nil || detShell.AgentType != "shell" {
+		t.Fatalf("expected shell, got (%+v, %v)", detShell, err)
+	}
+
+	detOther, err := reg.InspectPane("htop", 0, "htop")
+	if err != nil || detOther.AgentType != "other" {
+		t.Fatalf("expected other, got (%+v, %v)", detOther, err)
+	}
+
+	detClaude, err := reg.InspectPane("claude", 0, "Claude Code")
+	if err != nil || detClaude.AgentType != "claude" {
+		t.Fatalf("expected claude, got (%+v, %v)", detClaude, err)
+	}
+}
