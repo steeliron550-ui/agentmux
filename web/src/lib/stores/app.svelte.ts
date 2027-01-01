@@ -114,6 +114,42 @@ export function findNodePath(
   return [];
 }
 
+export function countUnreadNodes(nodes: TreeNode[]): number {
+  let count = 0;
+  for (const node of flattenTree(nodes)) {
+    if (node.kind === 'live' && (node.state === 'waiting_input' || node.unread_done || node.state === 'done')) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Selects the highest-priority pending live node (`waiting_input` > `done`),
+ * cycling past `currentNodeKey` / `currentTmuxSessionID` if multiple share priority.
+ */
+export function pickNextUrgentNode(
+  roots: TreeNode[],
+  currentNodeKey: string,
+  currentTmuxSessionID = '',
+): TreeNode | null {
+  const flat = flattenTree(roots).filter((n) => n.kind === 'live');
+  const waiting = flat.filter((n) => n.state === 'waiting_input');
+  const done = flat.filter((n) => n.state === 'done' || n.unread_done);
+  const candidates = waiting.length > 0 ? waiting : done;
+  if (candidates.length === 0) return null;
+
+  const currentIdx = candidates.findIndex(
+    (n) =>
+      (currentTmuxSessionID && n.tmux_session_id === currentTmuxSessionID) ||
+      (currentNodeKey && n.node_key === currentNodeKey),
+  );
+  if (currentIdx === -1 || candidates.length === 1) {
+    return candidates[0];
+  }
+  return candidates[(currentIdx + 1) % candidates.length];
+}
+
 /**
  * Resolves the active node across tree updates while keeping PTY identity stable
  * when a node's `node_key` upgrades from `tmux:...` to `av:...`.
@@ -135,6 +171,36 @@ export function resolveSelectedNode(
     if (byKey) return byKey;
   }
   return null;
+}
+
+export function clearDoneOnNodeInTree(
+  tree: TreeResponse,
+  nodeKey: string,
+  tmuxSessionID: string,
+): TreeResponse {
+  const clearList = (nodes: TreeNode[]): TreeNode[] =>
+    nodes.map((node) => {
+      const isMatch =
+        (tmuxSessionID && node.tmux_session_id === tmuxSessionID) ||
+        (nodeKey && node.node_key === nodeKey);
+      const children = node.children?.length ? clearList(node.children) : [];
+      if (isMatch && (node.state === 'done' || node.unread_done)) {
+        return {
+          ...node,
+          state: node.state === 'done' ? 'idle' : node.state,
+          unread_done: false,
+          children,
+        };
+      }
+      return children !== node.children ? { ...node, children } : node;
+    });
+
+  const roots = clearList(tree.roots);
+  return {
+    ...tree,
+    roots,
+    unread_count: countUnreadNodes(roots),
+  };
 }
 
 function createClientId(): string {
