@@ -3,6 +3,7 @@ package tmux
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -254,4 +255,57 @@ func (c *ExecClient) ListPanes(ctx context.Context) ([]Pane, error) {
 		})
 	}
 	return panes, nil
+}
+
+func (c *ExecClient) NewSession(ctx context.Context, opts NewSessionOpts) (Session, error) {
+	const format = "#{session_id}\t#{session_name}\t#{session_created}\t#{session_activity}\t#{session_attached}"
+	args := []string{"new-session", "-d", "-P", "-F", format}
+	if opts.Name != "" {
+		args = append(args, "-s", opts.Name)
+	}
+	if opts.CWD != "" {
+		args = append(args, "-c", opts.CWD)
+	}
+	if opts.Command != "" {
+		args = append(args, opts.Command)
+	}
+
+	out, err := c.runner.Run(ctx, args...)
+	if err != nil {
+		return Session{}, err
+	}
+	line := strings.TrimSpace(out)
+	parts := strings.SplitN(line, "\t", 5)
+	if len(parts) < 5 {
+		return Session{}, fmt.Errorf("unexpected new-session output: %q", out)
+	}
+	created, _ := strconv.ParseInt(parts[2], 10, 64)
+	activity, _ := strconv.ParseInt(parts[3], 10, 64)
+	sess := Session{
+		ID:         parts[0],
+		Name:       parts[1],
+		CreatedAt:  created,
+		ActivityAt: activity,
+		Attached:   parts[4] != "" && parts[4] != "0",
+	}
+	return sess, nil
+}
+
+func (c *ExecClient) RenameSession(ctx context.Context, tmuxID, newName string) error {
+	if err := ValidateTmuxID(tmuxID); err != nil {
+		return err
+	}
+	if strings.TrimSpace(newName) == "" {
+		return errors.New("new session name cannot be empty")
+	}
+	_, err := c.runner.Run(ctx, "rename-session", "-t", formatTarget(tmuxID), newName)
+	return err
+}
+
+func (c *ExecClient) KillSession(ctx context.Context, tmuxID string) error {
+	if err := ValidateTmuxID(tmuxID); err != nil {
+		return err
+	}
+	_, err := c.runner.Run(ctx, "kill-session", "-t", formatTarget(tmuxID))
+	return err
 }
