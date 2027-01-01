@@ -1,5 +1,12 @@
 <script lang="ts">
   import { appStore } from '../stores/app.svelte';
+  import type { TreeNode } from '../types';
+
+  let {
+    onRequestKill,
+  }: {
+    onRequestKill: (node: TreeNode) => void;
+  } = $props();
 
   const active = $derived(appStore.selectedNode);
   const crumbs = $derived(appStore.breadcrumbs);
@@ -72,6 +79,67 @@
       <span class="unread-count">{appStore.tree.unread_count}</span>
       <span>跳至待处理</span>
     </button>
+
+    <div class="divider"></div>
+
+    <div class="font-controls" title="终端字号">
+      <button
+        type="button"
+        class="tool-btn"
+        onclick={() => void appStore.adjustFontSize(-1)}
+        aria-label="减小字号"
+      >
+        A-
+      </button>
+      <span class="font-val">{appStore.preferences.font_size}</span>
+      <button
+        type="button"
+        class="tool-btn"
+        onclick={() => void appStore.adjustFontSize(1)}
+        aria-label="增大字号"
+      >
+        A+
+      </button>
+    </div>
+
+    <button
+      type="button"
+      class="tool-btn"
+      onclick={() => void appStore.toggleTheme()}
+      title="切换明/暗主题"
+    >
+      {appStore.preferences.theme === 'dark' ? '☀' : '☾'}
+    </button>
+
+    {#if active?.av_session_id}
+      <button
+        type="button"
+        class="tool-btn"
+        onclick={() => appStore.openInAgentsView(active)}
+        title="在 AgentsView 中打开"
+      >
+        AV ↗
+      </button>
+    {/if}
+
+    {#if active?.kind === 'live' && active.tmux_session_id}
+      <button
+        type="button"
+        class="tool-btn"
+        onclick={() => void appStore.collapseNode(active)}
+        title="收起/归档此终端 (不杀 tmux)"
+      >
+        收起
+      </button>
+      <button
+        type="button"
+        class="tool-btn danger"
+        onclick={() => onRequestKill(active)}
+        title="销毁 tmux 终端"
+      >
+        销毁
+      </button>
+    {/if}
   </div>
 </header>
 
@@ -220,5 +288,44 @@
     border-radius: 999px;
     background: rgba(0, 0, 0, 0.22);
     font-size: 11px;
+  }
+
+  .divider {
+    width: 1px;
+    height: 18px;
+    background: var(--border-color);
+    margin: 0 2px;
+  }
+
+  .font-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .font-val {
+    font-size: 11px;
+    color: var(--text-muted);
+    min-width: 18px;
+    text-align: center;
+  }
+
+  .tool-btn {
+    border: 1px solid var(--border-color);
+    background: var(--bg-chip);
+    color: var(--text-primary);
+    border-radius: 6px;
+    padding: 3px 7px;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+
+  .tool-btn:hover {
+    background: var(--bg-hover);
+  }
+
+  .tool-btn.danger {
+    color: #f87171;
+    border-color: rgba(248, 113, 113, 0.35);
   }
 </style>
