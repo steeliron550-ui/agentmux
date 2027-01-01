@@ -85,6 +85,18 @@
       </button>
     </div>
 
+    {#if parent}
+      <div class="parent-summary">
+        <span class="label">父节点:</span>
+        <strong>{parent.title || parent.tmux_session_name || parent.node_key}</strong>
+        {#if parent.av_session_id}
+          <code>{parent.av_session_id}</code>
+        {:else}
+          <span class="warn-hint">(无 AV 会话 ID，将创建独立 tmux 会话)</span>
+        {/if}
+      </div>
+    {/if}
+
     <div class="form-grid">
       <div class="field">
         <label for="derive-project">项目归属 (@cc_project)</label>
@@ -143,6 +155,28 @@
           <option value="claude">claude</option>
           <option value="shell">仅 Shell</option>
         </select>
+      </div>
+
+      <div class="field">
+        <span class="field-title">启动模式</span>
+        <div class="mode-toggle">
+          <button
+            type="button"
+            class="mode-btn"
+            class:active={launchMode === 'direct'}
+            onclick={() => (launchMode = 'direct')}
+          >
+            直启 Agent
+          </button>
+          <button
+            type="button"
+            class="mode-btn"
+            class:active={launchMode === 'shell'}
+            onclick={() => (launchMode = 'shell')}
+          >
+            Shell 先行
+          </button>
+        </div>
       </div>
     </div>
 
@@ -220,6 +254,28 @@
     cursor: pointer;
   }
 
+  .parent-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    background: var(--bg-sidebar);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 8px 10px;
+    color: var(--text-secondary);
+  }
+
+  .parent-summary code {
+    font-size: 11px;
+    color: var(--accent);
+  }
+
+  .warn-hint {
+    color: var(--text-muted);
+  }
+
   .form-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -232,7 +288,8 @@
     gap: 5px;
   }
 
-  .field label {
+  .field label,
+  .field-title {
     font-size: 12px;
     font-weight: 600;
     color: var(--text-secondary);
@@ -250,6 +307,29 @@
     color: var(--text-primary);
     font-size: 13px;
     font-family: inherit;
+  }
+
+  .mode-toggle {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border: 1px solid var(--border-color);
+    border-radius: 7px;
+    overflow: hidden;
+  }
+
+  .mode-btn {
+    border: none;
+    background: var(--bg-input);
+    color: var(--text-secondary);
+    padding: 8px;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+
+  .mode-btn.active {
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
   }
 
   .error-box {
