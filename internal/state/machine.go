@@ -230,6 +230,48 @@ func (r *sessionRecord) toSessionState() SessionState {
 	}
 }
 
+// --- SSE Broker ---
+
+func (m *Machine) Subscribe() (uint64, <-chan SSEEvent, func()) {
+	m.subMu.Lock()
+	m.nextSubID++
+	id := m.nextSubID
+	ch := make(chan SSEEvent, 64)
+	m.subscribers[id] = ch
+	m.subMu.Unlock()
+
+	cancel := func() {
+		m.subMu.Lock()
+		if c, ok := m.subscribers[id]; ok {
+			delete(m.subscribers, id)
+			close(c)
+		}
+		m.subMu.Unlock()
+	}
+	return id, ch, cancel
+}
+
+func (m *Machine) Broadcast(evt SSEEvent) {
+	m.subMu.RLock()
+	defer m.subMu.RUnlock()
+	for _, ch := range m.subscribers {
+		select {
+		case ch <- evt:
+		default:
+		}
+	}
+}
+
+func (m *Machine) BroadcastTreeUpdated(reason string) {
+	m.Broadcast(SSEEvent{
+		Event: "tree_updated",
+		Data: TreeUpdatedPayload{
+			Reason:    reason,
+			Timestamp: m.now().Format(time.RFC3339Nano),
+		},
+	})
+}
+
 // Ensure deterministic order helper for external callers if needed.
 func SortedStateKeys(states map[string]SessionState) []string {
 	keys := make([]string, 0, len(states))
