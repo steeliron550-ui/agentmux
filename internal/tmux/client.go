@@ -287,6 +287,13 @@ func (c *ExecClient) NewSession(ctx context.Context, opts NewSessionOpts) (Sessi
 		CreatedAt:  created,
 		ActivityAt: activity,
 		Attached:   parts[4] != "" && parts[4] != "0",
+		CCProject:  opts.CCProject,
+	}
+
+	if opts.CCProject != "" && ValidateTmuxID(sess.ID) == nil {
+		if err := c.SetOption(ctx, sess.ID, "@cc_project", opts.CCProject); err != nil {
+			return sess, err
+		}
 	}
 	return sess, nil
 }
@@ -307,5 +314,45 @@ func (c *ExecClient) KillSession(ctx context.Context, tmuxID string) error {
 		return err
 	}
 	_, err := c.runner.Run(ctx, "kill-session", "-t", formatTarget(tmuxID))
+	return err
+}
+
+func (c *ExecClient) SendKeysLiteral(ctx context.Context, target, text string) error {
+	if err := ValidateTarget(target); err != nil {
+		return err
+	}
+	_, err := c.runner.Run(ctx, "send-keys", "-l", "-t", formatTarget(target), "--", text)
+	return err
+}
+
+func (c *ExecClient) SendKeys(ctx context.Context, target string, keys ...string) error {
+	if err := ValidateTarget(target); err != nil {
+		return err
+	}
+	args := make([]string, 0, 3+len(keys))
+	args = append(args, "send-keys", "-t", formatTarget(target))
+	args = append(args, keys...)
+	_, err := c.runner.Run(ctx, args...)
+	return err
+}
+
+func (c *ExecClient) CapturePane(ctx context.Context, paneID string, lines int) (string, error) {
+	if err := ValidatePaneID(paneID); err != nil {
+		return "", err
+	}
+	if lines <= 0 {
+		lines = 10
+	}
+	return c.runner.Run(ctx, "capture-pane", "-p", "-t", paneID, "-S", fmt.Sprintf("-%d", lines))
+}
+
+func (c *ExecClient) SetOption(ctx context.Context, tmuxID, key, value string) error {
+	if err := ValidateTmuxID(tmuxID); err != nil {
+		return err
+	}
+	if strings.TrimSpace(key) == "" {
+		return errors.New("option key cannot be empty")
+	}
+	_, err := c.runner.Run(ctx, "set-option", "-t", formatTarget(tmuxID), key, value)
 	return err
 }
