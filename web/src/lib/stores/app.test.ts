@@ -3,6 +3,7 @@ import { setStoredToken } from '../api';
 import type { TreeNode, TreeResponse } from '../types';
 import {
   AppStore,
+  applyStateChangedToTree,
   clearDoneOnNodeInTree,
   filterTreeNodes,
   pickNextUrgentNode,
@@ -155,6 +156,37 @@ describe('tree filtering, projection, and priority jump', () => {
     const resolved = resolveSelectedNode(tree, '$117', 'tmux:$117:1700000');
     expect(resolved?.node_key).toBe('av:antigravity-cli:uuid-999');
     expect(resolved?.tmux_session_id).toBe('$117');
+  });
+
+  it('applies SSE state_changed events to matching tree node', () => {
+    const node = makeNode({
+      node_key: 'av:antigravity-cli:c1',
+      tmux_session_id: '$5',
+      state: 'working',
+    });
+    const tree: TreeResponse = {
+      roots: [node],
+      collapsed: [],
+      unread_count: 0,
+      projects: [],
+      synced_at: '',
+    };
+
+    const res = applyStateChangedToTree(tree, {
+      node_key: 'av:antigravity-cli:c1',
+      tmux_session_id: '$5',
+      state: 'waiting_input',
+      detail: 'Allow bash?',
+      unread_done: false,
+      unread_count: 1,
+      should_notify: true,
+      timestamp: '2026-12-11T18:00:00Z',
+    });
+
+    expect(res.matched).toBe(true);
+    expect(res.tree.roots[0].state).toBe('waiting_input');
+    expect(res.tree.roots[0].state_detail).toBe('Allow bash?');
+    expect(res.tree.unread_count).toBe(1);
   });
 });
 
