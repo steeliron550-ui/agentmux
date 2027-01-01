@@ -1,6 +1,13 @@
 package provider
 
-import "regexp"
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+)
 
 var AGYColors = []string{
 	"#1565C0", // agy (acc1)
@@ -36,4 +43,93 @@ type AGYProvider struct {
 	binDir      string
 	procRoot    string
 	profiles    []Profile
+}
+
+func NewAGYProvider(opts AGYOptions) *AGYProvider {
+	home, _ := os.UserHomeDir()
+	if opts.MainDir == "" && home != "" {
+		opts.MainDir = filepath.Join(home, ".gemini", "antigravity-cli")
+	}
+	if opts.ProfilesDir == "" && home != "" {
+		opts.ProfilesDir = filepath.Join(home, ".local", "share", "agy-profiles")
+	}
+	if opts.BinDir == "" && home != "" {
+		opts.BinDir = filepath.Join(home, ".local", "bin")
+	}
+	if opts.ProcRoot == "" {
+		opts.ProcRoot = "/proc"
+	}
+
+	p := &AGYProvider{
+		mainDir:     filepath.Clean(opts.MainDir),
+		profilesDir: filepath.Clean(opts.ProfilesDir),
+		binDir:      filepath.Clean(opts.BinDir),
+		procRoot:    filepath.Clean(opts.ProcRoot),
+	}
+	p.profiles = p.discoverProfiles()
+	return p
+}
+
+func (p *AGYProvider) Type() string { return "agy" }
+
+func (p *AGYProvider) Profiles() []Profile {
+	return append([]Profile(nil), p.profiles...)
+}
+
+func (p *AGYProvider) discoverProfiles() []Profile {
+	profiles := []Profile{
+		{
+			ID:      "agy",
+			Label:   "agy",
+			Color:   AGYColors[0],
+			DataDir: p.mainDir,
+			Binary:  filepath.Join(p.binDir, "agy"),
+		},
+	}
+
+	entries, err := os.ReadDir(p.profilesDir)
+	if err != nil {
+		return profiles
+	}
+
+	type accEntry struct {
+		num int
+		dir string
+	}
+	var found []accEntry
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		m := accDirRe.FindStringSubmatch(entry.Name())
+		if len(m) != 2 {
+			continue
+		}
+		n, err := strconv.Atoi(m[1])
+		if err != nil || n < 2 {
+			continue
+		}
+		binPath := filepath.Join(p.binDir, fmt.Sprintf("agy%d", n))
+		if st, err := os.Stat(binPath); err != nil || st.IsDir() {
+			continue
+		}
+		found = append(found, accEntry{
+			num: n,
+			dir: filepath.Join(p.profilesDir, entry.Name()),
+		})
+	}
+
+	sort.Slice(found, func(i, j int) bool { return found[i].num < found[j].num })
+	for _, item := range found {
+		id := fmt.Sprintf("agy%d", item.num)
+		color := AGYColors[(item.num-1)%len(AGYColors)]
+		profiles = append(profiles, Profile{
+			ID:      id,
+			Label:   id,
+			Color:   color,
+			DataDir: filepath.Clean(item.dir),
+			Binary:  filepath.Join(p.binDir, id),
+		})
+	}
+	return profiles
 }
