@@ -150,3 +150,68 @@ INSERT INTO conversation_summaries (conversation_id, title, preview) VALUES ('ci
 		t.Errorf("ResolveAGYTitle(cid-2) = %q, want Fallback Preview", got)
 	}
 }
+
+func TestAGYBuildLaunchPlan(t *testing.T) {
+	p := NewAGYProvider(AGYOptions{
+		MainDir:     "/tmp/main",
+		ProfilesDir: "/tmp/profiles",
+		BinDir:      "/tmp/bin",
+		ProcRoot:    "/tmp/proc",
+	})
+
+	// Direct mode with InitialPrompt (-i)
+	plan, err := p.BuildLaunchPlan(LaunchRequest{
+		ProfileID:     "agy",
+		Mode:          "direct",
+		InitialPrompt: "implement feature X",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan.ShellCommand, "-i") ||
+		!strings.Contains(plan.ShellCommand, "implement feature X") ||
+		!strings.Contains(plan.ShellCommand, "[agentmux] exited with status") {
+		t.Errorf("unexpected direct -i ShellCommand: %q", plan.ShellCommand)
+	}
+	if plan.PrefillText != "" {
+		t.Errorf("expected empty PrefillText when InitialPrompt set, got %q", plan.PrefillText)
+	}
+
+	// Direct mode with PrefillText
+	planPrefill, err := p.BuildLaunchPlan(LaunchRequest{
+		ProfileID:   "agy",
+		Mode:        "direct",
+		PrefillText: "prev context: ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if planPrefill.PrefillText != "prev context: " || strings.Contains(planPrefill.ShellCommand, " -i ") {
+		t.Errorf("unexpected direct prefill plan: %+v", planPrefill)
+	}
+
+	// Shell mode with PrefillText
+	planShell, err := p.BuildLaunchPlan(LaunchRequest{
+		ProfileID:   "agy",
+		Mode:        "shell",
+		PrefillText: "continue from abc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if planShell.ShellCommand != "" || !strings.Contains(planShell.PrefillText, "-i 'continue from abc'") {
+		t.Errorf("unexpected shell plan: %+v", planShell)
+	}
+
+	// Revive mode
+	planRevive, err := p.BuildLaunchPlan(LaunchRequest{
+		ProfileID: "agy",
+		ResumeCID: "uuid-123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(planRevive.ShellCommand, "--resume") || !strings.Contains(planRevive.ShellCommand, "uuid-123") {
+		t.Errorf("unexpected revive ShellCommand: %q", planRevive.ShellCommand)
+	}
+}
