@@ -22,6 +22,21 @@
 
   const hasChildren = $derived((node.children?.length ?? 0) > 0);
 
+  function badgeColor(n: TreeNode): string {
+    if (n.profile_color) return n.profile_color;
+    if (n.agent_type === 'claude') return '#D97706';
+    if (n.agent_type === 'shell') return '#64748B';
+    if (n.agent_type === 'agy') return '#1565C0';
+    return '#6B7280';
+  }
+
+  function badgeLabel(n: TreeNode): string {
+    if (n.profile_id) return n.profile_id;
+    if (n.agent_type === 'claude') return 'claude';
+    if (n.agent_type === 'shell') return 'sh';
+    return n.agent_type || 'term';
+  }
+
   function stateLabel(n: TreeNode): string {
     switch (n.state) {
       case 'working':
@@ -87,9 +102,42 @@
       <span class="ghost-dot" title="历史骨架节点 (无活跃终端)"></span>
     {/if}
 
+    <span
+      class="profile-badge"
+      class:ghost-badge={node.kind === 'ghost'}
+      style="--badge-color: {badgeColor(node)}"
+    >
+      {badgeLabel(node)}
+    </span>
+
     <span class="node-title" title={node.title || node.tmux_session_name || node.node_key}>
       {node.title || node.tmux_session_name || node.node_key}
     </span>
+
+    {#if node.pending_sync}
+      <span
+        class="pending-badge"
+        class:failed={node.pending_status === 'failed'}
+        title={node.pending_status === 'failed'
+          ? '父子关系同步失败，可手动调整'
+          : '正在等待 AgentsView 入库同步父子关系'}
+      >
+        {node.pending_status === 'failed' ? '!' : '↻'}
+      </span>
+    {/if}
+
+    {#if node.kind === 'live' && node.state === 'waiting_input'}
+      <span class="urgent-tag">待处理</span>
+    {/if}
+
+    {#if node.project}
+      <span
+        class="project-tag"
+        style={node.project_color ? `--proj-color: ${node.project_color}` : ''}
+      >
+        {node.project}
+      </span>
+    {/if}
   </div>
 
   {#if hasChildren && expanded}
@@ -240,6 +288,23 @@
     }
   }
 
+  .profile-badge {
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.3;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--badge-color) 20%, transparent);
+    color: var(--badge-color);
+    border: 1px solid color-mix(in srgb, var(--badge-color) 45%, transparent);
+    flex-shrink: 0;
+  }
+
+  .profile-badge.ghost-badge {
+    border-style: dashed;
+    opacity: 0.75;
+  }
+
   .node-title {
     flex: 1;
     min-width: 0;
@@ -247,5 +312,51 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-weight: 500;
+  }
+
+  .pending-badge {
+    font-size: 11px;
+    color: #38bdf8;
+    animation: spin 1.6s linear infinite;
+    flex-shrink: 0;
+  }
+
+  .pending-badge.failed {
+    color: #f87171;
+    animation: none;
+    font-weight: 700;
+  }
+
+  @keyframes spin {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .urgent-tag {
+    font-size: 10px;
+    font-weight: 700;
+    color: #fb923c;
+    background: rgba(249, 115, 22, 0.18);
+    border: 1px solid rgba(249, 115, 22, 0.4);
+    border-radius: 4px;
+    padding: 0 4px;
+    flex-shrink: 0;
+  }
+
+  .project-tag {
+    font-size: 10px;
+    color: var(--proj-color, var(--text-muted));
+    background: var(--bg-chip);
+    border-radius: 4px;
+    padding: 1px 5px;
+    max-width: 72px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 </style>
