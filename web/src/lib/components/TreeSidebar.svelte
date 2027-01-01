@@ -15,6 +15,7 @@
     onResizeWidth: (w: number) => void;
   } = $props();
 
+  let collapsedDrawerOpen = $state(false);
   let resizing = $state(false);
 
   const filterChips: Array<{ id: AgentTypeFilter; label: string }> = [
@@ -132,6 +133,44 @@
         {#each appStore.filteredRoots as root (root.node_key)}
           <TreeNodeItem node={root} depth={0} />
         {/each}
+      {/if}
+    </div>
+
+    <div class="collapsed-drawer">
+      <button
+        type="button"
+        class="drawer-toggle"
+        onclick={() => (collapsedDrawerOpen = !collapsedDrawerOpen)}
+      >
+        <span>{collapsedDrawerOpen ? '▾' : '▸'} 已收起 ({appStore.filteredCollapsed.length})</span>
+      </button>
+
+      {#if collapsedDrawerOpen}
+        <div class="collapsed-list">
+          {#if appStore.filteredCollapsed.length === 0}
+            <div class="collapsed-empty">暂无已收起的终端</div>
+          {:else}
+            {#each appStore.filteredCollapsed as item (item.node_key)}
+              <div class="collapsed-item">
+                <div class="collapsed-info">
+                  <span class="collapsed-title" title={item.title || item.tmux_session_name}>
+                    {item.title || item.tmux_session_name || item.tmux_session_id}
+                  </span>
+                  {#if item.project}
+                    <span class="collapsed-proj">{item.project}</span>
+                  {/if}
+                </div>
+                <button
+                  type="button"
+                  class="restore-btn"
+                  onclick={() => void appStore.restoreNode(item)}
+                >
+                  恢复
+                </button>
+              </div>
+            {/each}
+          {/if}
+        </div>
       {/if}
     </div>
 
@@ -289,6 +328,83 @@
     padding: 6px 12px;
     border-radius: 6px;
     cursor: pointer;
+  }
+
+  .collapsed-drawer {
+    border-top: 1px solid var(--border-color);
+    background: var(--bg-panel);
+  }
+
+  .drawer-toggle {
+    width: 100%;
+    text-align: left;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 8px 12px;
+    cursor: pointer;
+  }
+
+  .drawer-toggle:hover {
+    background: var(--bg-hover);
+  }
+
+  .collapsed-list {
+    max-height: 180px;
+    overflow-y: auto;
+    padding: 0 8px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .collapsed-empty {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    padding: 4px 6px;
+  }
+
+  .collapsed-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    background: var(--bg-sidebar);
+    border: 1px solid var(--border-color);
+  }
+
+  .collapsed-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .collapsed-title {
+    font-size: 12px;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .collapsed-proj {
+    font-size: 10.5px;
+    color: var(--text-muted);
+  }
+
+  .restore-btn {
+    border: 1px solid var(--border-color);
+    background: var(--bg-chip);
+    color: var(--text-primary);
+    border-radius: 5px;
+    padding: 2px 8px;
+    font-size: 11.5px;
+    cursor: pointer;
+    flex-shrink: 0;
   }
 
   .resize-handle {
