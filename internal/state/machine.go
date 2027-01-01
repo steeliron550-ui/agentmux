@@ -3,6 +3,7 @@ package state
 import (
 	"bytes"
 	"context"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -21,6 +22,8 @@ const (
 	StateOther        = "other"
 	StateGhost        = "ghost"
 )
+
+var approvalPromptRe = regexp.MustCompile(`(?i)(\[y/n\]|\(y/n\)|allow once|always allow|approve|press enter|do you want to)`)
 
 func StatePriority(st string) int {
 	switch st {
@@ -941,6 +944,33 @@ func countNonControlBytes(b []byte) int {
 		}
 	}
 	return n
+}
+
+func lastNonEmptyLine(text string) string {
+	lines := strings.Split(text, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+func matchApprovalPrompt(text string) string {
+	lines := strings.Split(text, "\n")
+	checked := 0
+	for i := len(lines) - 1; i >= 0 && checked < 4; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		checked++
+		if approvalPromptRe.MatchString(line) {
+			return line
+		}
+	}
+	return ""
 }
 
 // Ensure deterministic order helper for external callers if needed.
