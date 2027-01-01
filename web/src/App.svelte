@@ -4,10 +4,13 @@
   import DeriveModal from './lib/components/DeriveModal.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
   import TopStatusBar from './lib/components/TopStatusBar.svelte';
+  import TreeSidebar from './lib/components/TreeSidebar.svelte';
   import { appStore } from './lib/stores/app.svelte';
   import type { TreeNode } from './lib/types';
   import { isJumpUrgentShortcut } from './lib/utils/terminalKeys';
 
+  let sidebarWidth = $state(310);
+  let sidebarCollapsed = $state(false);
   let killConfirmNode = $state<TreeNode | null>(null);
   let killing = $state(false);
 
@@ -43,6 +46,13 @@
 
 <AuthGate>
   <div class="cockpit-shell">
+    <TreeSidebar
+      width={sidebarWidth}
+      collapsed={sidebarCollapsed}
+      onToggleCollapse={() => (sidebarCollapsed = !sidebarCollapsed)}
+      onResizeWidth={(w) => (sidebarWidth = w)}
+    />
+
     <main class="main-pane">
       <TopStatusBar onRequestKill={(node) => (killConfirmNode = node)} />
 

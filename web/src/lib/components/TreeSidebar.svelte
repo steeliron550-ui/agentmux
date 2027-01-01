@@ -6,11 +6,31 @@
     width = 310,
     collapsed = false,
     onToggleCollapse,
+    onResizeWidth,
   }: {
     width?: number;
     collapsed?: boolean;
     onToggleCollapse: () => void;
+    onResizeWidth: (w: number) => void;
   } = $props();
+
+  let resizing = $state(false);
+
+  function startResize(e: MouseEvent): void {
+    e.preventDefault();
+    resizing = true;
+    const onMove = (moveEv: MouseEvent) => {
+      const clamped = Math.min(540, Math.max(220, moveEv.clientX));
+      onResizeWidth(clamped);
+    };
+    const onUp = () => {
+      resizing = false;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }
 </script>
 
 {#if collapsed}
@@ -78,6 +98,15 @@
         {/each}
       {/if}
     </div>
+
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      class="resize-handle"
+      class:active={resizing}
+      onmousedown={startResize}
+      role="separator"
+      aria-orientation="vertical"
+    ></div>
   </aside>
 {/if}
 
@@ -191,5 +220,21 @@
     padding: 6px 12px;
     border-radius: 6px;
     cursor: pointer;
+  }
+
+  .resize-handle {
+    position: absolute;
+    top: 0;
+    right: -3px;
+    width: 6px;
+    height: 100%;
+    cursor: col-resize;
+    z-index: 20;
+  }
+
+  .resize-handle:hover,
+  .resize-handle.active {
+    background: var(--accent);
+    opacity: 0.55;
   }
 </style>
