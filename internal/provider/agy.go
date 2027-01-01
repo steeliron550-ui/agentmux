@@ -241,6 +241,63 @@ func extractAppDataDir(args []string) string {
 	return ""
 }
 
+func collectDescendantPIDs(procRoot string, rootPID int, maxDepth, maxVisited int) []int {
+	if rootPID <= 0 {
+		return nil
+	}
+	type item struct {
+		pid   int
+		depth int
+	}
+	visited := make(map[int]struct{}, maxVisited)
+	visited[rootPID] = struct{}{}
+	queue := []item{{pid: rootPID, depth: 0}}
+	var result []int
+
+	for len(queue) > 0 && len(result) < maxVisited {
+		cur := queue[0]
+		queue = queue[1:]
+		result = append(result, cur.pid)
+
+		if cur.depth >= maxDepth {
+			continue
+		}
+		children := readProcChildren(procRoot, cur.pid)
+		for _, child := range children {
+			if _, seen := visited[child]; seen {
+				continue
+			}
+			if len(visited) >= maxVisited {
+				break
+			}
+			visited[child] = struct{}{}
+			queue = append(queue, item{pid: child, depth: cur.depth + 1})
+		}
+	}
+	return result
+}
+
+func readProcChildren(procRoot string, pid int) []int {
+	taskDir := filepath.Join(procRoot, strconv.Itoa(pid), "task")
+	tids, err := os.ReadDir(taskDir)
+	if err != nil {
+		return nil
+	}
+	var out []int
+	for _, tid := range tids {
+		data, err := os.ReadFile(filepath.Join(taskDir, tid.Name(), "children"))
+		if err != nil {
+			continue
+		}
+		for _, tok := range strings.Fields(string(data)) {
+			if cpid, err := strconv.Atoi(tok); err == nil && cpid > 0 {
+				out = append(out, cpid)
+			}
+		}
+	}
+	return out
+}
+
 // ResolveAGYTitle resolves a conversation title from:
 // 1. <profileDir>/annotations/<cid>.pbtxt
 // 2. <profileDir>/conversation_summaries.db (opened read-only WITHOUT immutable=1)
