@@ -2,6 +2,8 @@ package config
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -159,6 +161,15 @@ func expandConfigPaths(cfg *Config) {
 	cfg.AGYProfilesDir = ExpandPath(cfg.AGYProfilesDir)
 	cfg.AgentsViewURL = strings.TrimRight(cfg.AgentsViewURL, "/")
 	cfg.AgentsViewPublicURL = strings.TrimRight(cfg.AgentsViewPublicURL, "/")
+}
+
+// GenerateToken returns a cryptographically random 32-byte URL-safe base64 token.
+func GenerateToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate random token: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
 // LoadAgentsViewToken reads auth_token from an AgentsView config.toml file.
