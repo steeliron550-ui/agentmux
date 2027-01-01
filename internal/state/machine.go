@@ -466,6 +466,25 @@ func (m *Machine) resolveRecordLocked(nodeKey, tmuxID, avID string) *sessionReco
 	return nil
 }
 
+// GetNodeState returns the current runtime state for a live node.
+func (m *Machine) GetNodeState(nodeKey, tmuxID, avID, agentType string) SessionState {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	rec := m.resolveRecordLocked(nodeKey, tmuxID, avID)
+	if rec == nil {
+		return SessionState{
+			NodeKey:       nodeKey,
+			TmuxSessionID: tmuxID,
+			AVSessionID:   avID,
+			AgentType:     agentType,
+			State:         defaultStateForAgent(agentType),
+			UpdatedAt:     m.now().Format(time.RFC3339Nano),
+		}
+	}
+	return rec.toSessionState()
+}
+
 func (r *sessionRecord) toSessionState() SessionState {
 	return SessionState{
 		NodeKey:       r.nodeKey,
@@ -478,6 +497,28 @@ func (r *sessionRecord) toSessionState() SessionState {
 		UnreadDone:    r.unreadDone,
 		UpdatedAt:     r.updatedAt.UTC().Format(time.RFC3339Nano),
 	}
+}
+
+func (m *Machine) SnapshotStates() map[string]SessionState {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	out := make(map[string]SessionState, len(m.records))
+	for _, rec := range m.records {
+		if rec.hidden {
+			continue
+		}
+		key := rec.nodeKey
+		if key == "" && rec.tmuxSessionID != "" {
+			key = "tmux:" + rec.tmuxSessionID
+		} else if key == "" && rec.avSessionID != "" {
+			key = "av:" + rec.avSessionID
+		}
+		if key != "" {
+			out[key] = rec.toSessionState()
+		}
+	}
+	return out
 }
 
 func (m *Machine) UnreadCount() int {
