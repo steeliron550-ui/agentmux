@@ -1,6 +1,12 @@
 package tree
 
 import (
+	"context"
+	"fmt"
+	"sort"
+	"strconv"
+	"unicode"
+
 	"github.com/steeliron550-ui/agentmux/internal/agentsview"
 	"github.com/steeliron550-ui/agentmux/internal/config"
 	"github.com/steeliron550-ui/agentmux/internal/provider"
@@ -93,4 +99,182 @@ type inspectedLive struct {
 	projectColor string
 	hidden       bool
 	nodeKey      string
+}
+
+func (b *Builder) fetchTmuxState(ctx context.Context) ([]tmux.Session, []tmux.Pane, error) {
+	sessions, err := b.tmux.ListSessions(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	panes, err := b.tmux.ListPanes(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return sessions, panes, nil
+}
+
+func (b *Builder) loadAndGCHidden(ctx context.Context, sessions []tmux.Session) (map[store.TmuxIdentity]bool, error) {
+	hiddenSet := make(map[store.TmuxIdentity]bool)
+	if b.store == nil {
+		return hiddenSet, nil
+	}
+	liveIDs := make([]store.TmuxIdentity, 0, len(sessions))
+	for _, s := range sessions {
+		liveIDs = append(liveIDs, store.TmuxIdentity{TmuxSessionID: s.ID, TmuxCreatedAt: s.CreatedAt})
+	}
+	_, _ = b.store.GCStaleHiddenSessions(ctx, liveIDs)
+
+	rows, err := b.store.ListHiddenSessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		hiddenSet[store.TmuxIdentity{TmuxSessionID: r.TmuxSessionID, TmuxCreatedAt: r.TmuxCreatedAt}] = true
+	}
+	return hiddenSet, nil
+}
+
+func (b *Builder) inspectAllSessions(sessions []tmux.Session, panes []tmux.Pane, hiddenSet map[store.TmuxIdentity]bool) []inspectedLive {
+	panesBySess := make(map[string][]tmux.Pane)
+	for _, p := range panes {
+		panesBySess[p.SessionID] = append(panesBySess[p.SessionID], p)
+	}
+
+	out := make([]inspectedLive, 0, len(sessions))
+	for _, s := range sessions {
+		sessPanes := panesBySess[s.ID]
+		bellFlag := false
+		for _, p := range sessPanes {
+			if p.WindowBellFlag {
+				bellFlag = true
+				break
+			}
+		}
+
+		selectedPane, detected := b.selectBestPane(sessPanes)
+		projName, projColor := b.projects.InferProject(s.CCProject, selectedPane.CWD, s.Name)
+
+		nodeKey := fmt.Sprintf("tmux:%s:%d", s.ID, s.CreatedAt)
+		if detected != nil && detected.AVSessionID != "" {
+			nodeKey = "av:" + detected.AVSessionID
+		}
+
+		out = append(out, inspectedLive{
+			tmuxSess:     s,
+			selectedPane: selectedPane,
+			bellFlag:     bellFlag,
+			detected:     detected,
+			project:      projName,
+			projectColor: projColor,
+			hidden:       hiddenSet[store.TmuxIdentity{TmuxSessionID: s.ID, TmuxCreatedAt: s.CreatedAt}],
+			nodeKey:      nodeKey,
+		})
+	}
+	return out
+}
+
+func (b *Builder) selectBestPane(sessPanes []tmux.Pane) (tmux.Pane, *provider.DetectedSession) {
+	if len(sessPanes) == 0 {
+		return tmux.Pane{}, &provider.DetectedSession{AgentType: "other"}
+	}
+
+	type candidate struct {
+		pane     tmux.Pane
+		detected *provider.DetectedSession
+		tier     int
+		pri      int
+	}
+
+	cands := make([]candidate, 0, len(sessPanes))
+	for _, p := range sessPanes {
+		var det *provider.DetectedSession
+		if b.registry != nil {
+			det, _ = b.registry.InspectPane(p.Command, p.PID, p.Title)
+		}
+		if det == nil {
+			det = &provider.DetectedSession{AgentType: "other"}
+		}
+
+		isAgent := det.AgentType == "agy" || det.AgentType == "claude"
+		isActive := p.WindowActive && p.PaneActive
+
+		tier := 1
+		switch {
+		case isActive && isAgent:
+			tier = 4 // (a) active pane in active window running an agent
+		case isAgent:
+			tier = 3 // (b) highest-priority agent pane
+		case isActive:
+			tier = 2 // (c) active pane in active window
+		}
+
+		cands = append(cands, candidate{
+			pane:     p,
+			detected: det,
+			tier:     tier,
+			pri:      provider.AgentPriority(det.AgentType),
+		})
+	}
+
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].tier != cands[j].tier {
+			return cands[i].tier > cands[j].tier
+		}
+		if cands[i].pri != cands[j].pri {
+			return cands[i].pri > cands[j].pri
+		}
+		if cands[i].pane.WindowActive != cands[j].pane.WindowActive {
+			return cands[i].pane.WindowActive
+		}
+		if cands[i].pane.PaneActive != cands[j].pane.PaneActive {
+			return cands[i].pane.PaneActive
+		}
+		return NaturalLess(cands[i].pane.PaneID, cands[j].pane.PaneID)
+	})
+
+	return cands[0].pane, cands[0].detected
+}
+
+// NaturalLess compares strings with embedded numbers ordered numerically (e.g. "proj-2" < "proj-10").
+func NaturalLess(a, b string) bool {
+	ia, ib := 0, 0
+	for ia < len(a) && ib < len(b) {
+		ra, rb := rune(a[ia]), rune(b[ib])
+		da, db := unicode.IsDigit(ra), unicode.IsDigit(rb)
+		if da && db {
+			na, nextA := readNumber(a, ia)
+			nb, nextB := readNumber(b, ib)
+			if na != nb {
+				return na < nb
+			}
+			if (nextA - ia) != (nextB - ib) {
+				return (nextA - ia) < (nextB - ib)
+			}
+			ia, ib = nextA, nextB
+			continue
+		}
+		la := unicode.ToLower(ra)
+		lb := unicode.ToLower(rb)
+		if la != lb {
+			return la < lb
+		}
+		ia++
+		ib++
+	}
+	if len(a) != len(b) {
+		return len(a) < len(b)
+	}
+	return a < b
+}
+
+func readNumber(s string, start int) (uint64, int) {
+	end := start
+	for end < len(s) && unicode.IsDigit(rune(s[end])) {
+		end++
+	}
+	val, err := strconv.ParseUint(s[start:end], 10, 64)
+	if err != nil {
+		return 0, end
+	}
+	return val, end
 }
