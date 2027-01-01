@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -188,4 +189,86 @@ CREATE TABLE IF NOT EXISTS preferences (
 		return fmt.Errorf("migrate sqlite schema: %w", err)
 	}
 	return nil
+}
+
+// --- pending_continuations CRUD ---
+
+func (s *Store) UpsertPendingContinuation(ctx context.Context, p PendingContinuation) (int64, error) {
+	if p.Status == "" {
+		p.Status = "pending"
+	}
+	const q = `
+INSERT INTO pending_continuations (
+    tmux_session_id, tmux_session_name, tmux_created_at, agent_type, profile_id,
+    child_cid, child_av_session_id, parent_av_session_id, status, error_message,
+    created_at, updated_at, synced_at
+) VALUES (
+    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?,
+    strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'), NULL
+)
+ON CONFLICT(tmux_session_id) DO UPDATE SET
+    tmux_session_name = excluded.tmux_session_name,
+    tmux_created_at = excluded.tmux_created_at,
+    agent_type = excluded.agent_type,
+    profile_id = excluded.profile_id,
+    child_cid = excluded.child_cid,
+    child_av_session_id = excluded.child_av_session_id,
+    parent_av_session_id = excluded.parent_av_session_id,
+    status = excluded.status,
+    error_message = excluded.error_message,
+    created_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+    synced_at = NULL
+RETURNING id;`
+	var id int64
+	if err := s.db.QueryRowContext(ctx, q,
+		p.TmuxSessionID, p.TmuxSessionName, p.TmuxCreatedAt, p.AgentType, p.ProfileID,
+		p.ChildCID, p.ChildAVSessionID, p.ParentAVSessionID, p.Status, p.ErrorMessage,
+	).Scan(&id); err != nil {
+		return 0, fmt.Errorf("upsert pending_continuation: %w", err)
+	}
+	return id, nil
+}
+
+func (s *Store) ListPendingContinuations(ctx context.Context, statuses ...string) ([]PendingContinuation, error) {
+	var args []any
+	var sb strings.Builder
+	sb.WriteString(`SELECT id, tmux_session_id, tmux_session_name, tmux_created_at, agent_type, profile_id,
+       child_cid, child_av_session_id, parent_av_session_id, status, error_message,
+       created_at, updated_at, COALESCE(synced_at, '')
+FROM pending_continuations`)
+	if len(statuses) > 0 {
+		sb.WriteString(" WHERE status IN (")
+		for i, st := range statuses {
+			if i > 0 {
+				sb.WriteString(",")
+			}
+			sb.WriteString("?")
+			args = append(args, st)
+		}
+		sb.WriteString(")")
+	}
+	sb.WriteString(" ORDER BY id ASC")
+
+	rows, err := s.db.QueryContext(ctx, sb.String(), args...)
+	if err != nil {
+		return nil, fmt.Errorf("list pending_continuations: %w", err)
+	}
+	defer rows.Close()
+
+	var out []PendingContinuation
+	for rows.Next() {
+		var item PendingContinuation
+		if err := rows.Scan(
+			&item.ID, &item.TmuxSessionID, &item.TmuxSessionName, &item.TmuxCreatedAt,
+			&item.AgentType, &item.ProfileID, &item.ChildCID, &item.ChildAVSessionID,
+			&item.ParentAVSessionID, &item.Status, &item.ErrorMessage,
+			&item.CreatedAt, &item.UpdatedAt, &item.SyncedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan pending_continuation: %w", err)
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
