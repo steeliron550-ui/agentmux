@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -23,6 +25,8 @@ type ProjectRegistry struct {
 	Projects []ProjectInfo
 	ByName   map[string]ProjectInfo
 }
+
+var sessionNumSuffixRe = regexp.MustCompile(`^(.+)-(\d+)$`)
 
 // LoadProjects parses ~/.cc/projects.toml. Missing file returns an empty registry.
 func LoadProjects(path string) (*ProjectRegistry, error) {
@@ -76,4 +80,59 @@ func LoadProjects(path string) (*ProjectRegistry, error) {
 	}
 
 	return reg, nil
+}
+
+// ColorFor returns the registered hex color for projectName, or "" if unknown.
+func (r *ProjectRegistry) ColorFor(projectName string) string {
+	if r == nil || projectName == "" {
+		return ""
+	}
+	if p, ok := r.ByName[projectName]; ok {
+		return p.Color
+	}
+	return ""
+}
+
+// InferProject resolves a session's project name and color in priority order:
+// 1. Explicit @cc_project option
+// 2. Longest prefix path match against ~/.cc/projects.toml
+// 3. <proj>-<num> session name pattern
+// 4. Empty string
+func (r *ProjectRegistry) InferProject(ccProject, cwd, sessionName string) (string, string) {
+	if ccProject = strings.TrimSpace(ccProject); ccProject != "" {
+		return ccProject, r.ColorFor(ccProject)
+	}
+
+	if r != nil && cwd != "" {
+		cleanCWD := filepath.Clean(ExpandPath(cwd))
+		bestName := ""
+		bestColor := ""
+		bestLen := -1
+		for _, p := range r.Projects {
+			if p.ExpandedPath == "" {
+				continue
+			}
+			if cleanCWD == p.ExpandedPath || strings.HasPrefix(cleanCWD, p.ExpandedPath+string(filepath.Separator)) {
+				if len(p.ExpandedPath) > bestLen {
+					bestLen = len(p.ExpandedPath)
+					bestName = p.Name
+					bestColor = p.Color
+				}
+			}
+		}
+		if bestName != "" {
+			return bestName, bestColor
+		}
+	}
+
+	if sessionName != "" {
+		if m := sessionNumSuffixRe.FindStringSubmatch(sessionName); len(m) == 3 {
+			candidate := strings.TrimSpace(m[1])
+			if candidate != "" {
+				return candidate, r.ColorFor(candidate)
+			}
+		}
+	}
+
+	return "", ""
 }
