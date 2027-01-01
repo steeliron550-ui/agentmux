@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import type { TreeNode } from '../types';
-import { filterTreeNodes } from './app.svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setStoredToken } from '../api';
+import type { TreeNode, TreeResponse } from '../types';
+import {
+  AppStore,
+  clearDoneOnNodeInTree,
+  filterTreeNodes,
+  pickNextUrgentNode,
+  resolveSelectedNode,
+} from './app.svelte';
 
 function makeNode(overrides: Partial<TreeNode>): TreeNode {
   return {
@@ -20,7 +27,7 @@ function makeNode(overrides: Partial<TreeNode>): TreeNode {
   };
 }
 
-describe('tree filtering and projection', () => {
+describe('tree filtering, projection, and priority jump', () => {
   it('preserves full skeleton ancestors when filtering by type and project', () => {
     const grandChildAgy = makeNode({
       node_key: 'av:antigravity-cli:child-1',
@@ -78,5 +85,142 @@ describe('tree filtering and projection', () => {
       'av:antigravity-cli:root-ghost',
       'tmux:$12:100',
     ]);
+  });
+
+  it('clears done -> idle on focus and updates unread count', () => {
+    const n1 = makeNode({
+      node_key: 'av:antigravity-cli:c1',
+      tmux_session_id: '$1',
+      state: 'done',
+      unread_done: true,
+    });
+    const n2 = makeNode({
+      node_key: 'av:antigravity-cli:c2',
+      tmux_session_id: '$2',
+      state: 'waiting_input',
+      unread_done: false,
+    });
+    const tree: TreeResponse = {
+      roots: [n1, n2],
+      collapsed: [],
+      unread_count: 2,
+      projects: ['agentmux'],
+      synced_at: '',
+    };
+
+    const cleared = clearDoneOnNodeInTree(tree, n1.node_key, '$1');
+    expect(cleared.roots[0].state).toBe('idle');
+    expect(cleared.roots[0].unread_done).toBe(false);
+    expect(cleared.unread_count).toBe(1);
+  });
+
+  it('prioritizes waiting_input over done in jumpToNext and cycles', () => {
+    const doneNode = makeNode({
+      node_key: 'n-done',
+      tmux_session_id: '$1',
+      state: 'done',
+      unread_done: true,
+    });
+    const wait1 = makeNode({
+      node_key: 'n-wait-1',
+      tmux_session_id: '$2',
+      state: 'waiting_input',
+    });
+    const wait2 = makeNode({
+      node_key: 'n-wait-2',
+      tmux_session_id: '$3',
+      state: 'waiting_input',
+    });
+
+    expect(pickNextUrgentNode([doneNode, wait1, wait2], 'n-done', '$1')?.node_key).toBe('n-wait-1');
+    expect(pickNextUrgentNode([doneNode, wait1, wait2], 'n-wait-1', '$2')?.node_key).toBe('n-wait-2');
+    expect(pickNextUrgentNode([doneNode, wait1, wait2], 'n-wait-2', '$3')?.node_key).toBe('n-wait-1');
+    expect(pickNextUrgentNode([doneNode], '', '')?.node_key).toBe('n-done');
+  });
+
+  it('keeps PTY selection stable when node_key upgrades from tmux:... to av:...', () => {
+    const upgradedNode = makeNode({
+      node_key: 'av:antigravity-cli:uuid-999',
+      av_session_id: 'antigravity-cli:uuid-999',
+      tmux_session_id: '$117',
+    });
+    const tree: TreeResponse = {
+      roots: [upgradedNode],
+      collapsed: [],
+      unread_count: 0,
+      projects: [],
+      synced_at: '',
+    };
+
+    const resolved = resolveSelectedNode(tree, '$117', 'tmux:$117:1700000');
+    expect(resolved?.node_key).toBe('av:antigravity-cli:uuid-999');
+    expect(resolved?.tmux_session_id).toBe('$117');
+  });
+});
+
+describe('AppStore integration with mocked fetch', () => {
+  beforeEach(() => {
+    setStoredToken('tok');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('preserves selectedTmuxSessionID when refreshTree upgrades node_key and clears done on select', async () => {
+    const store = new AppStore();
+    const initialTree: TreeResponse = {
+      roots: [
+        makeNode({
+          node_key: 'tmux:$117:1700',
+          tmux_session_id: '$117',
+          state: 'done',
+          unread_done: true,
+        }),
+      ],
+      collapsed: [],
+      unread_count: 1,
+      projects: ['agentmux'],
+      synced_at: '',
+    };
+
+    const upgradedTree: TreeResponse = {
+      roots: [
+        makeNode({
+          node_key: 'av:antigravity-cli:cid-117',
+          av_session_id: 'antigravity-cli:cid-117',
+          tmux_session_id: '$117',
+          state: 'idle',
+          unread_done: false,
+        }),
+      ],
+      collapsed: [],
+      unread_count: 0,
+      projects: ['agentmux'],
+      synced_at: '',
+    };
+
+    const fetchMock = vi
+      .fn()
+      // refreshTree #1
+      .mockResolvedValueOnce(new Response(JSON.stringify(initialTree), { status: 200 }))
+      // selectNode -> POST /api/focus
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ unread_count: 0, state: 'idle' }), { status: 200 }),
+      )
+      // refreshTree #2 (upgraded node_key)
+      .mockResolvedValueOnce(new Response(JSON.stringify(upgradedTree), { status: 200 }));
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    await store.refreshTree();
+    // Auto-select ran, wait a microtask for focus POST
+    await Promise.resolve();
+    expect(store.selectedTmuxSessionID).toBe('$117');
+    expect(store.tree.unread_count).toBe(0);
+
+    await store.refreshTree();
+    expect(store.selectedTmuxSessionID).toBe('$117');
+    expect(store.selectedNodeKey).toBe('av:antigravity-cli:cid-117');
   });
 });
