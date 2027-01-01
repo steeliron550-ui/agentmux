@@ -368,6 +368,7 @@ export class AppStore {
   // Modal state
   deriveModalOpen = $state<boolean>(false);
   deriveParentNode = $state<TreeNode | null>(null);
+  settingsModalOpen = $state<boolean>(false);
 
   // Pending focus target from URL (?focus= / #focus=) or Tauri notification click
   pendingFocusTarget = $state<string>('');
