@@ -297,6 +297,19 @@ func (b *Builder) Build(ctx context.Context, refresh bool) (*BuildResult, error)
 		b.stateMachine.SyncLiveSessions(liveStateInfos)
 	}
 
+	// Build nodes map and parent links
+	nodeByKey := make(map[string]*TreeNode)
+	parentEdge := make(map[string]string) // childNodeKey -> parentNodeKey
+
+	resolveAVParentID := func(avID string) string {
+		if s, ok := avSessions[avID]; ok {
+			if s.ParentSessionID != "" {
+				return s.ParentSessionID
+			}
+		}
+		return logicalParent[avID]
+	}
+
 	buildLiveNode := func(it *inspectedLive) *TreeNode {
 		var avSess *agentsview.Session
 		avID := ""
@@ -383,10 +396,112 @@ func (b *Builder) Build(ctx context.Context, refresh bool) (*BuildResult, error)
 		return node
 	}
 
-	// Build live root nodes
-	roots := make([]*TreeNode, 0, len(activeLive))
+	buildGhostNode := func(avID string) *TreeNode {
+		s, hasAV := avSessions[avID]
+		collapsedItem, isCollapsedAncestor := hiddenByAV[avID]
+
+		agentType := "agy"
+		if hasAV {
+			agentType = mapAVAgentToType(s.Agent)
+		} else if isCollapsedAncestor && collapsedItem.detected != nil {
+			agentType = collapsedItem.detected.AgentType
+		}
+
+		rawCID := extractRawCIDFromAV(avID)
+		profileID := ""
+		profileColor := ""
+		if agentType == "agy" {
+			profileID = "agy"
+			profileColor = provider.AGYColors[0]
+		}
+		if isCollapsedAncestor && collapsedItem.detected != nil && collapsedItem.detected.Profile != nil {
+			profileID = collapsedItem.detected.Profile.ID
+			profileColor = collapsedItem.detected.Profile.Color
+		}
+
+		title := avID
+		if hasAV {
+			title = resolveGhostTitle(s, avID)
+		} else if isCollapsedAncestor {
+			title = resolveLiveTitle(collapsedItem.detected.Title, nil, collapsedItem.tmuxSess.Name)
+		}
+
+		proj := ""
+		cwd := ""
+		var startedAt, endedAt string
+		var msgCount int
+		if hasAV {
+			proj = s.Project
+			cwd = s.CWD
+			startedAt = s.StartedAt
+			endedAt = s.EndedAt
+			msgCount = s.MessageCount
+		}
+		if proj == "" && isCollapsedAncestor {
+			proj = collapsedItem.project
+		}
+		if cwd == "" && isCollapsedAncestor {
+			cwd = collapsedItem.selectedPane.CWD
+		}
+		if proj == "" && cwd != "" && b.projects != nil {
+			proj, _ = b.projects.InferProject("", cwd, "")
+		}
+
+		return &TreeNode{
+			NodeKey:      "av:" + avID,
+			Kind:         "ghost",
+			AgentType:    agentType,
+			ProfileID:    profileID,
+			ProfileColor: profileColor,
+			Title:        title,
+			Project:      proj,
+			ProjectColor: b.projects.ColorFor(proj),
+			CWD:          cwd,
+			AVSessionID:  avID,
+			RawCID:       rawCID,
+			Collapsed:    isCollapsedAncestor,
+			State:        state.StateGhost,
+			StartedAt:    startedAt,
+			EndedAt:      endedAt,
+			MessageCount: msgCount,
+			Children:     []*TreeNode{},
+		}
+	}
+
 	for _, it := range activeLive {
-		roots = append(roots, buildLiveNode(it))
+		node := buildLiveNode(it)
+		nodeByKey[it.nodeKey] = node
+
+		var parentAV string
+		if pending, ok := pendingByTmux[it.tmuxSess.ID]; ok && pending.ParentAVSessionID != "" {
+			parentAV = pending.ParentAVSessionID
+		} else if it.detected != nil && it.detected.AVSessionID != "" {
+			parentAV = resolveAVParentID(it.detected.AVSessionID)
+		}
+		if parentAV != "" {
+			parentKey := "av:" + parentAV
+			if _, exists := nodeByKey[parentKey]; !exists {
+				_, isLive := primaryByAV[parentAV]
+				_, isCollapsed := hiddenByAV[parentAV]
+				_, isFetched := avSessions[parentAV]
+				if !isLive && (isCollapsed || isFetched) {
+					nodeByKey[parentKey] = buildGhostNode(parentAV)
+				}
+			}
+			if parentKey != it.nodeKey {
+				if _, ok := nodeByKey[parentKey]; ok {
+					parentEdge[it.nodeKey] = parentKey
+				} else if _, isLive := primaryByAV[parentAV]; isLive {
+					parentEdge[it.nodeKey] = parentKey
+				}
+			}
+		}
+	}
+
+	// Collect projected nodes
+	roots := make([]*TreeNode, 0, len(nodeByKey))
+	for _, node := range nodeByKey {
+		roots = append(roots, node)
 	}
 
 	// Build collapsed list
