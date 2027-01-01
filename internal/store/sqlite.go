@@ -404,3 +404,66 @@ func (s *Store) GCStaleHiddenSessions(ctx context.Context, live []TmuxIdentity) 
 	}
 	return deleted, nil
 }
+
+// --- runtime_states CRUD ---
+
+func (s *Store) UpsertRuntimeState(ctx context.Context, st RuntimeState) error {
+	unreadInt := 0
+	if st.UnreadDone {
+		unreadInt = 1
+	}
+	const q = `
+INSERT INTO runtime_states (
+    session_key, av_session_id, tmux_session_id, agent_type, profile_id,
+    state, detail, unread_done, updated_at
+) VALUES (
+    ?, ?, ?, ?, ?,
+    ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now')
+)
+ON CONFLICT(session_key) DO UPDATE SET
+    av_session_id = excluded.av_session_id,
+    tmux_session_id = excluded.tmux_session_id,
+    agent_type = excluded.agent_type,
+    profile_id = excluded.profile_id,
+    state = excluded.state,
+    detail = excluded.detail,
+    unread_done = excluded.unread_done,
+    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');`
+	_, err := s.db.ExecContext(ctx, q,
+		st.SessionKey, st.AVSessionID, st.TmuxSessionID, st.AgentType, st.ProfileID,
+		st.State, st.Detail, unreadInt,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert runtime_state: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ListRuntimeStates(ctx context.Context) ([]RuntimeState, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT session_key, av_session_id, tmux_session_id, agent_type, profile_id, state, detail, unread_done, updated_at FROM runtime_states`)
+	if err != nil {
+		return nil, fmt.Errorf("list runtime_states: %w", err)
+	}
+	defer rows.Close()
+
+	var out []RuntimeState
+	for rows.Next() {
+		var item RuntimeState
+		var unreadInt int
+		if err := rows.Scan(
+			&item.SessionKey, &item.AVSessionID, &item.TmuxSessionID,
+			&item.AgentType, &item.ProfileID, &item.State, &item.Detail,
+			&unreadInt, &item.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan runtime_state: %w", err)
+		}
+		item.UnreadDone = unreadInt != 0
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteRuntimeState(ctx context.Context, sessionKey string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM runtime_states WHERE session_key = ?`, sessionKey)
+	return err
+}
