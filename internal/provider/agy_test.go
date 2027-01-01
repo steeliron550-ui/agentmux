@@ -215,3 +215,49 @@ func TestAGYBuildLaunchPlan(t *testing.T) {
 		t.Errorf("unexpected revive ShellCommand: %q", planRevive.ShellCommand)
 	}
 }
+
+func TestAGYParseHook(t *testing.T) {
+	p := NewAGYProvider(AGYOptions{ProcRoot: t.TempDir()})
+
+	// PreToolUse ask_question on acc2
+	sig, err := p.ParseHook([]byte(`{
+		"hookEventName": "PreToolUse",
+		"conversationId": "abc-123",
+		"artifactDirectoryPath": "/home/u/.local/share/agy-profiles/acc2/brain/abc-123",
+		"toolCall": {"name": "ask_question", "args": {"question": "Proceed with deploy?"}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig.EventName != "pre_tool" || !sig.WaitingHint || sig.ProfileID != "agy2" ||
+		sig.AVSessionID != "antigravity-cli:abc-123" || sig.Detail != "Proceed with deploy?" {
+		t.Fatalf("unexpected PreToolUse signal: %+v", sig)
+	}
+
+	// Stop USER_CANCELED
+	sigCancel, err := p.ParseHook([]byte(`{
+		"hookEventName": "Stop",
+		"conversationId": "abc-123",
+		"terminationReason": "USER_CANCELED"
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sigCancel.EventName != "stop" || !sigCancel.Canceled || sigCancel.WaitingHint {
+		t.Fatalf("unexpected cancel Stop signal: %+v", sigCancel)
+	}
+
+	// Stop ERROR
+	sigErr, err := p.ParseHook([]byte(`{
+		"hookEventName": "Stop",
+		"conversationId": "abc-123",
+		"terminationReason": "ERROR",
+		"error": "rate limit exceeded"
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sigErr.WaitingHint || sigErr.ErrorText != "rate limit exceeded" {
+		t.Fatalf("unexpected error Stop signal: %+v", sigErr)
+	}
+}
