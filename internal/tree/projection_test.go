@@ -93,6 +93,44 @@ func makeTestAGYRegistry(t *testing.T, pidCID map[int]string) *provider.Registry
 	return provider.NewRegistry(agy, provider.NewClaudeProvider(procRoot))
 }
 
+func TestNaturalLessAndDuplicateAVSession(t *testing.T) {
+	if !NaturalLess("todolist-2", "todolist-10") {
+		t.Errorf("expected todolist-2 < todolist-10")
+	}
+	if NaturalLess("todolist-10", "todolist-2") {
+		t.Errorf("expected todolist-10 > todolist-2")
+	}
+
+	ctx := context.Background()
+	reg := makeTestAGYRegistry(t, map[int]string{101: "dup", 102: "dup"})
+	tm := &mockTmux{
+		sessions: []tmux.Session{
+			{ID: "$1", Name: "s1", CreatedAt: 100},
+			{ID: "$2", Name: "s2", CreatedAt: 200},
+		},
+		panes: []tmux.Pane{
+			{SessionID: "$1", WindowID: "@1", WindowActive: true, PaneID: "%1", PaneActive: true, Command: "agy", PID: 101},
+			{SessionID: "$2", WindowID: "@2", WindowActive: true, PaneID: "%2", PaneActive: true, Command: "agy", PID: 102},
+		},
+	}
+	av := &mockAV{
+		sessions: map[string]agentsview.Session{
+			"antigravity-cli:dup": {ID: "antigravity-cli:dup", Agent: "antigravity-cli", DisplayName: "Shared"},
+		},
+	}
+	b := NewBuilder(tm, av, nil, reg, &config.ProjectRegistry{}, nil)
+	res, err := b.Build(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Tree.Roots) != 2 {
+		t.Fatalf("expected both duplicate live sessions preserved, got %d", len(res.Tree.Roots))
+	}
+	if res.Tree.Roots[0].NodeKey == res.Tree.Roots[1].NodeKey {
+		t.Fatalf("duplicate sessions must have distinct node_key values: %+v", res.Tree.Roots)
+	}
+}
+
 func TestMultiPaneBellAggregationAndAgentPaneSelection(t *testing.T) {
 	ctx := context.Background()
 	reg := makeTestAGYRegistry(t, map[int]string{
