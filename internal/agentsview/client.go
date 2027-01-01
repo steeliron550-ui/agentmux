@@ -318,3 +318,37 @@ func (c *HTTPClient) GetContinuations(ctx context.Context) ([]Continuation, erro
 
 	return payload.Continuations, nil
 }
+
+func (c *HTTPClient) PutContinuation(ctx context.Context, sessionID, previousSessionID string) error {
+	if sessionID == "" || previousSessionID == "" {
+		return errors.New("sessionID and previousSessionID are required")
+	}
+	reqURL := c.baseURL + "/api/v1/sessions/" + url.PathEscape(sessionID) + "/continuation"
+	body, status, err := c.doRequest(ctx, http.MethodPut, reqURL, map[string]string{
+		"previous_session_id": previousSessionID,
+	})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK && status != http.StatusNoContent {
+		return parseAPIError(status, body)
+	}
+	c.InvalidateCache()
+	return nil
+}
+
+func (c *HTTPClient) DeleteContinuation(ctx context.Context, sessionID string) error {
+	if sessionID == "" {
+		return errors.New("sessionID is required")
+	}
+	reqURL := c.baseURL + "/api/v1/sessions/" + url.PathEscape(sessionID) + "/continuation"
+	body, status, err := c.doRequest(ctx, http.MethodDelete, reqURL, nil)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNoContent || status == http.StatusOK || status == http.StatusNotFound {
+		c.InvalidateCache()
+		return nil
+	}
+	return parseAPIError(status, body)
+}
