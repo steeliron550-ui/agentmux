@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
+	"sync"
+	"time"
 )
 
 type Session struct {
@@ -67,4 +70,54 @@ type Client interface {
 	PutContinuation(ctx context.Context, sessionID, previousSessionID string) error
 	DeleteContinuation(ctx context.Context, sessionID string) error
 	InvalidateCache()
+}
+
+type HTTPClient struct {
+	baseURL    string
+	token      string
+	httpClient *http.Client
+
+	mu                 sync.RWMutex
+	cacheTTL           time.Duration
+	sessionsCache      map[string]cachedSession
+	continuationsCache *cachedContinuations
+}
+
+type cachedSession struct {
+	sess      Session
+	expiresAt time.Time
+}
+
+type cachedContinuations struct {
+	items     []Continuation
+	expiresAt time.Time
+}
+
+func NewClient(baseURL, token string) *HTTPClient {
+	return &HTTPClient{
+		baseURL: strings.TrimRight(baseURL, "/"),
+		token:   token,
+		httpClient: &http.Client{
+			Timeout: 10 * time.Second,
+		},
+		cacheTTL:      5 * time.Second,
+		sessionsCache: make(map[string]cachedSession),
+	}
+}
+
+func (c *HTTPClient) SetCacheTTL(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cacheTTL = d
+	if d <= 0 {
+		c.sessionsCache = make(map[string]cachedSession)
+		c.continuationsCache = nil
+	}
+}
+
+func (c *HTTPClient) InvalidateCache() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sessionsCache = make(map[string]cachedSession)
+	c.continuationsCache = nil
 }
