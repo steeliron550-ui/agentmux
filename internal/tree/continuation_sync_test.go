@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/steeliron550-ui/agentmux/internal/agentsview"
 	"github.com/steeliron550-ui/agentmux/internal/store"
@@ -98,5 +99,54 @@ func TestContinuationSyncer404RetryThen200And400Fail(t *testing.T) {
 	}
 	if updates < 2 {
 		t.Errorf("expected at least 2 update callbacks, got %d", updates)
+	}
+}
+
+func TestContinuationSyncerTimeoutAndClosedTmux(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := makeTestAGYRegistry(t, map[int]string{101: "c-timeout"})
+	tm := &mockTmux{
+		sessions: []tmux.Session{{ID: "$1", Name: "t-1", CreatedAt: 1000}},
+		panes:    []tmux.Pane{{SessionID: "$1", PaneID: "%1", Command: "agy", PID: 101}},
+	}
+	av := &mockAV{
+		putFn: func(sessionID, prevID string) error {
+			return &agentsview.APIError{StatusCode: 404, Message: "still missing"}
+		},
+	}
+
+	idTimeout, _ := st.UpsertPendingContinuation(ctx, store.PendingContinuation{
+		TmuxSessionID:     "$1",
+		TmuxSessionName:   "t-1",
+		TmuxCreatedAt:     1000,
+		AgentType:         "agy",
+		ParentAVSessionID: "antigravity-cli:p",
+	})
+	// $99 is already closed in tmux and had a child cid -> failed
+	idClosed, _ := st.UpsertPendingContinuation(ctx, store.PendingContinuation{
+		TmuxSessionID:     "$99",
+		TmuxSessionName:   "closed-1",
+		TmuxCreatedAt:     999,
+		AgentType:         "agy",
+		ChildCID:          "cid-99",
+		ChildAVSessionID:  "antigravity-cli:cid-99",
+		ParentAVSessionID: "antigravity-cli:p",
+	})
+
+	syncer := NewContinuationSyncer(st, av, tm, reg, nil)
+	syncer.SetNowFunc(func() time.Time { return time.Now().UTC().Add(15 * time.Minute) })
+
+	if err := syncer.SyncOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	failed, _ := st.ListPendingContinuations(ctx, "failed")
+	if len(failed) != 2 {
+		t.Fatalf("expected 2 failed rows (timeout + closed tmux), got %+v (ids %d, %d)", failed, idTimeout, idClosed)
 	}
 }
