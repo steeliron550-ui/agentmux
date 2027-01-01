@@ -101,6 +101,20 @@ type inspectedLive struct {
 	nodeKey      string
 }
 
+// ScanLiveSessions inspects live tmux sessions & panes without calling AgentsView.
+func (b *Builder) ScanLiveSessions(ctx context.Context) ([]state.LiveSessionInfo, error) {
+	sessions, panes, err := b.fetchTmuxState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hiddenSet, err := b.loadAndGCHidden(ctx, sessions)
+	if err != nil {
+		return nil, err
+	}
+	inspected := b.inspectAllSessions(sessions, panes, hiddenSet)
+	return toStateLiveSessions(inspected), nil
+}
+
 func (b *Builder) fetchTmuxState(ctx context.Context) ([]tmux.Session, []tmux.Pane, error) {
 	sessions, err := b.tmux.ListSessions(ctx)
 	if err != nil {
@@ -233,6 +247,45 @@ func (b *Builder) selectBestPane(sessPanes []tmux.Pane) (tmux.Pane, *provider.De
 	})
 
 	return cands[0].pane, cands[0].detected
+}
+
+func toStateLiveSessions(inspected []inspectedLive) []state.LiveSessionInfo {
+	out := make([]state.LiveSessionInfo, 0, len(inspected))
+	for _, it := range inspected {
+		agentType := "other"
+		profileID := ""
+		avID := ""
+		rawCID := ""
+		title := it.tmuxSess.Name
+		if it.detected != nil {
+			agentType = it.detected.AgentType
+			avID = it.detected.AVSessionID
+			rawCID = it.detected.RawCID
+			if it.detected.Profile != nil {
+				profileID = it.detected.Profile.ID
+			}
+			if it.detected.Title != "" {
+				title = it.detected.Title
+			}
+		}
+		out = append(out, state.LiveSessionInfo{
+			NodeKey:         it.nodeKey,
+			TmuxSessionID:   it.tmuxSess.ID,
+			TmuxCreatedAt:   it.tmuxSess.CreatedAt,
+			TmuxSessionName: it.tmuxSess.Name,
+			AgentPaneID:     it.selectedPane.PaneID,
+			BellFlag:        it.bellFlag,
+			ActivityAt:      it.tmuxSess.ActivityAt,
+			AgentType:       agentType,
+			ProfileID:       profileID,
+			AVSessionID:     avID,
+			RawCID:          rawCID,
+			Title:           title,
+			Project:         it.project,
+			Hidden:          it.hidden,
+		})
+	}
+	return out
 }
 
 // NaturalLess compares strings with embedded numbers ordered numerically (e.g. "proj-2" < "proj-10").
