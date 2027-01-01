@@ -10,6 +10,8 @@ import (
 	"github.com/steeliron550-ui/agentmux/internal/agentsview"
 	"github.com/steeliron550-ui/agentmux/internal/config"
 	"github.com/steeliron550-ui/agentmux/internal/provider"
+	"github.com/steeliron550-ui/agentmux/internal/state"
+	"github.com/steeliron550-ui/agentmux/internal/store"
 	"github.com/steeliron550-ui/agentmux/internal/tmux"
 )
 
@@ -23,14 +25,14 @@ func (m *mockTmux) ListPanes(context.Context) ([]tmux.Pane, error)       { retur
 func (m *mockTmux) NewSession(context.Context, tmux.NewSessionOpts) (tmux.Session, error) {
 	return tmux.Session{}, nil
 }
-func (m *mockTmux) RenameSession(context.Context, string, string) error      { return nil }
-func (m *mockTmux) KillSession(context.Context, string) error                { return nil }
-func (m *mockTmux) SendKeysLiteral(context.Context, string, string) error    { return nil }
-func (m *mockTmux) SendKeys(context.Context, string, ...string) error        { return nil }
+func (m *mockTmux) RenameSession(context.Context, string, string) error     { return nil }
+func (m *mockTmux) KillSession(context.Context, string) error               { return nil }
+func (m *mockTmux) SendKeysLiteral(context.Context, string, string) error   { return nil }
+func (m *mockTmux) SendKeys(context.Context, string, ...string) error       { return nil }
 func (m *mockTmux) CapturePane(context.Context, string, int) (string, error) { return "", nil }
-func (m *mockTmux) SetOption(context.Context, string, string, string) error  { return nil }
-func (m *mockTmux) Bin() string                                              { return "tmux" }
-func (m *mockTmux) Socket() string                                           { return "" }
+func (m *mockTmux) SetOption(context.Context, string, string, string) error { return nil }
+func (m *mockTmux) Bin() string                                             { return "tmux" }
+func (m *mockTmux) Socket() string                                          { return "" }
 
 type mockAV struct {
 	sessions      map[string]agentsview.Session
@@ -91,6 +93,109 @@ func makeTestAGYRegistry(t *testing.T, pidCID map[int]string) *provider.Registry
 		ProcRoot:    procRoot,
 	})
 	return provider.NewRegistry(agy, provider.NewClaudeProvider(procRoot))
+}
+
+func TestProjectionSkeletonPruningOrphansPendingAndCollapsed(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Chain in AV:
+	// root -> mid -> liveChild ($10, cid-live)
+	// root -> deadBranch -> deadLeaf (must be pruned!)
+	av := &mockAV{
+		sessions: map[string]agentsview.Session{
+			"antigravity-cli:root": {
+				ID:          "antigravity-cli:root",
+				Agent:       "antigravity-cli",
+				DisplayName: "Root Task",
+				Project:     "todolist",
+				StartedAt:   "2026-12-01T00:00:00Z",
+			},
+			"antigravity-cli:mid": {
+				ID:              "antigravity-cli:mid",
+				Agent:           "antigravity-cli",
+				DisplayName:     "Mid Skeleton",
+				ParentSessionID: "antigravity-cli:root",
+				StartedAt:       "2026-12-02T00:00:00Z",
+			},
+			"antigravity-cli:live": {
+				ID:          "antigravity-cli:live",
+				Agent:       "antigravity-cli",
+				DisplayName: "Active Child",
+				StartedAt:   "2026-12-03T00:00:00Z",
+			},
+			"antigravity-cli:dead1": {
+				ID:              "antigravity-cli:dead1",
+				Agent:           "antigravity-cli",
+				DisplayName:     "Dead Branch",
+				ParentSessionID: "antigravity-cli:root",
+			},
+		},
+		continuations: []agentsview.Continuation{
+			{SessionID: "antigravity-cli:live", PreviousSessionID: "antigravity-cli:mid"},
+		},
+	}
+
+	reg := makeTestAGYRegistry(t, map[int]string{
+		101: "live",
+	})
+
+	tm := &mockTmux{
+		sessions: []tmux.Session{
+			{ID: "$10", Name: "todolist-10", CreatedAt: 1000, CCProject: "todolist"},
+			{ID: "$40", Name: "orphan-shell", CreatedAt: 1004},
+		},
+		panes: []tmux.Pane{
+			{SessionID: "$10", WindowID: "@1", WindowActive: true, PaneID: "%10", PaneActive: true, Command: "agy", PID: 101},
+			{SessionID: "$40", WindowID: "@5", WindowActive: true, PaneID: "%40", PaneActive: true, Command: "zsh", PID: 401},
+		},
+	}
+
+	sm := state.NewMachine(st)
+	builder := NewBuilder(tm, av, st, reg, &config.ProjectRegistry{}, sm)
+	res, err := builder.Build(ctx, true)
+	if err != nil {
+		t.Fatalf("Build error = %v", err)
+	}
+
+	// Roots should have:
+	// 1. orphan-shell (live shell)
+	// 2. antigravity-cli:root (ghost) -> antigravity-cli:mid (ghost, NO compression) -> [Active Child (live)]
+	if len(res.Tree.Roots) != 2 {
+		t.Fatalf("len(Roots) = %d, want 2: %+v", len(res.Tree.Roots), res.Tree.Roots)
+	}
+
+	var rootNode, orphanNode *TreeNode
+	for _, r := range res.Tree.Roots {
+		switch r.AVSessionID {
+		case "antigravity-cli:root":
+			rootNode = r
+		default:
+			if r.TmuxSessionID == "$40" {
+				orphanNode = r
+			}
+		}
+	}
+
+	if rootNode == nil || rootNode.Kind != "ghost" {
+		t.Fatalf("expected ghost rootNode, got %+v", rootNode)
+	}
+	// Dead branch must be pruned: rootNode has only 1 child (mid)
+	if len(rootNode.Children) != 1 || rootNode.Children[0].AVSessionID != "antigravity-cli:mid" {
+		t.Fatalf("expected only mid child under root (dead branch pruned), got %+v", rootNode.Children)
+	}
+	mid := rootNode.Children[0]
+	if mid.Kind != "ghost" || len(mid.Children) != 1 {
+		t.Fatalf("expected ghost mid with 1 live child (Active Child), got %+v", mid)
+	}
+
+	if orphanNode == nil || orphanNode.AgentType != "shell" {
+		t.Fatalf("expected orphan shell root, got %+v", orphanNode)
+	}
 }
 
 func TestNaturalLessAndDuplicateAVSession(t *testing.T) {
