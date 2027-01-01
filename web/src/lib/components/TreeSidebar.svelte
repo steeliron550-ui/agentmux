@@ -1,0 +1,195 @@
+<script lang="ts">
+  import TreeNodeItem from './TreeNodeItem.svelte';
+  import { appStore } from '../stores/app.svelte';
+
+  let {
+    width = 310,
+    collapsed = false,
+    onToggleCollapse,
+  }: {
+    width?: number;
+    collapsed?: boolean;
+    onToggleCollapse: () => void;
+  } = $props();
+</script>
+
+{#if collapsed}
+  <aside class="sidebar-collapsed">
+    <button
+      type="button"
+      class="expand-btn"
+      title="展开会话树"
+      onclick={onToggleCollapse}
+    >
+      ▸
+    </button>
+    <span class="vertical-label">会话树</span>
+  </aside>
+{:else}
+  <aside class="sidebar" style="width: {width}px">
+    <div class="sidebar-header">
+      <div class="brand-row">
+        <span class="brand">AgentMux</span>
+        <div class="header-btns">
+          <button
+            type="button"
+            class="icon-btn primary"
+            title="新建 / 派生根会话"
+            onclick={() => appStore.openDeriveModal(null)}
+          >
+            + 新建
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            title="刷新会话树"
+            disabled={appStore.loadingTree}
+            onclick={() => void appStore.refreshTree(true)}
+          >
+            {appStore.loadingTree ? '…' : '↻'}
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            title="折叠侧边栏"
+            onclick={onToggleCollapse}
+          >
+            ◂
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="tree-scroll" role="tree" aria-label="活跃投影树">
+      {#if appStore.filteredRoots.length === 0}
+        <div class="empty-tree">
+          <p>暂无匹配的活跃会话</p>
+          <button
+            type="button"
+            class="empty-create"
+            onclick={() => appStore.openDeriveModal(null)}
+          >
+            + 新建会话
+          </button>
+        </div>
+      {:else}
+        {#each appStore.filteredRoots as root (root.node_key)}
+          <TreeNodeItem node={root} depth={0} />
+        {/each}
+      {/if}
+    </div>
+  </aside>
+{/if}
+
+<style>
+  .sidebar {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    flex-shrink: 0;
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--border-color);
+  }
+
+  .sidebar-collapsed {
+    width: 36px;
+    height: 100%;
+    flex-shrink: 0;
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--border-color);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-top: 10px;
+    gap: 12px;
+  }
+
+  .expand-btn {
+    border: none;
+    background: var(--bg-chip);
+    color: var(--text-primary);
+    border-radius: 5px;
+    width: 24px;
+    height: 24px;
+    cursor: pointer;
+  }
+
+  .vertical-label {
+    writing-mode: vertical-rl;
+    font-size: 12px;
+    color: var(--text-muted);
+    letter-spacing: 0.1em;
+  }
+
+  .sidebar-header {
+    padding: 10px 10px 8px;
+    border-bottom: 1px solid var(--border-color);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .brand-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .brand {
+    font-weight: 700;
+    font-size: 14px;
+    color: var(--text-primary);
+    letter-spacing: 0.02em;
+  }
+
+  .header-btns {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .icon-btn {
+    border: 1px solid var(--border-color);
+    background: var(--bg-chip);
+    color: var(--text-primary);
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .icon-btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    font-weight: 600;
+  }
+
+  .icon-btn:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+
+  .tree-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 0;
+  }
+
+  .empty-tree {
+    padding: 28px 16px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 12.5px;
+  }
+
+  .empty-create {
+    margin-top: 8px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-chip);
+    color: var(--text-primary);
+    padding: 6px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+</style>
