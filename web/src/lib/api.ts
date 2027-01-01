@@ -52,3 +52,27 @@ export function setStoredToken(token: string): void {
 export function clearStoredToken(): void {
   setStoredToken('');
 }
+
+export function buildWsUrl(
+  tmuxSessionId: string,
+  token: string,
+  cols: number,
+  rows: number,
+  baseHref: string = typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1:22180/',
+): string {
+  const url = new URL('./ws/pty/' + encodeURIComponent(tmuxSessionId), baseHref);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  url.searchParams.set('token', token);
+  url.searchParams.set('cols', String(Math.max(10, Math.floor(cols))));
+  url.searchParams.set('rows', String(Math.max(5, Math.floor(rows))));
+  return url.toString();
+}
+
+export function buildEventsUrl(
+  token: string,
+  baseHref: string = typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1:22180/',
+): string {
+  const url = new URL('./api/events', baseHref);
+  url.searchParams.set('token', token);
+  return url.toString();
+}
