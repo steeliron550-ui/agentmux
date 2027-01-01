@@ -175,6 +175,78 @@ func (b *Builder) Build(ctx context.Context, refresh bool) (*BuildResult, error)
 		}
 	}
 
+	// Fetch AgentsView continuations and ancestor chains (graceful degradation if AV is unavailable)
+	logicalParent := make(map[string]string)
+	avSessions := make(map[string]agentsview.Session)
+	if b.av != nil {
+		if conts, err := b.av.GetContinuations(ctx); err == nil {
+			for _, c := range conts {
+				if c.SessionID != "" && c.PreviousSessionID != "" {
+					logicalParent[c.SessionID] = c.PreviousSessionID
+				}
+			}
+		}
+
+		frontier := make([]string, 0, len(activeLive)+len(pendingByTmux))
+		frontierSet := make(map[string]struct{})
+		enqueue := func(id string) {
+			if id == "" {
+				return
+			}
+			if _, ok := frontierSet[id]; ok {
+				return
+			}
+			frontierSet[id] = struct{}{}
+			frontier = append(frontier, id)
+		}
+
+		for _, it := range activeLive {
+			if it.detected != nil && it.detected.AVSessionID != "" {
+				enqueue(it.detected.AVSessionID)
+			}
+			if pending, ok := pendingByTmux[it.tmuxSess.ID]; ok {
+				enqueue(pending.ParentAVSessionID)
+			}
+		}
+
+		fetchedIDs := make(map[string]struct{})
+		const maxDepth = 64
+		for depth := 0; depth < maxDepth && len(frontier) > 0; depth++ {
+			var toFetch []string
+			for _, id := range frontier {
+				if _, done := fetchedIDs[id]; !done {
+					fetchedIDs[id] = struct{}{}
+					toFetch = append(toFetch, id)
+				}
+			}
+			frontier = nil
+			frontierSet = make(map[string]struct{})
+			if len(toFetch) == 0 {
+				break
+			}
+
+			fetched, err := b.av.GetSessionsByIDs(ctx, toFetch)
+			if err != nil {
+				break
+			}
+			for _, s := range fetched {
+				if s.ID == "" || s.DeletedAt != "" {
+					continue
+				}
+				avSessions[s.ID] = s
+				parentID := s.ParentSessionID
+				if parentID == "" {
+					parentID = logicalParent[s.ID]
+				}
+				if parentID != "" {
+					if _, done := fetchedIDs[parentID]; !done {
+						enqueue(parentID)
+					}
+				}
+			}
+		}
+	}
+
 	// Determine primary vs duplicate live node keys when multiple tmux sessions share an av_session_id
 	sort.SliceStable(activeLive, func(i, j int) bool {
 		if activeLive[i].tmuxSess.CreatedAt != activeLive[j].tmuxSess.CreatedAt {
@@ -224,8 +296,6 @@ func (b *Builder) Build(ctx context.Context, refresh bool) (*BuildResult, error)
 	if b.stateMachine != nil {
 		b.stateMachine.SyncLiveSessions(liveStateInfos)
 	}
-
-	avSessions := make(map[string]agentsview.Session)
 
 	buildLiveNode := func(it *inspectedLive) *TreeNode {
 		var avSess *agentsview.Session
