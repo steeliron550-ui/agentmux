@@ -79,3 +79,84 @@ export interface PreferencesResponse {
   projects: Array<ProjectInfo | string>;
   agentsview_public_url?: string;
 }
+
+export interface DeriveRequest {
+  parent_node_key?: string;
+  parent_av_session_id?: string;
+  project: string;
+  cwd: string;
+  agent_type: string;
+  profile_id: string;
+  launch_mode: 'direct' | 'shell';
+  name?: string;
+  inject_context: boolean;
+  context_prompt?: string;
+  initial_task?: string;
+}
+
+export interface DeriveResponse {
+  node_key: string;
+  tmux_session_id: string;
+  tmux_session_name: string;
+  pending_continuation_id?: number;
+}
+
+export interface ReviveRequest {
+  av_session_id: string;
+  raw_cid: string;
+  profile_id: string;
+  cwd: string;
+  project: string;
+  name?: string;
+}
+
+export interface ReviveResponse {
+  tmux_session_id: string;
+  tmux_session_name: string;
+  node_key: string;
+}
+
+export interface FocusRequest {
+  client_id: string;
+  node_key?: string;
+  tmux_session_id?: string;
+}
+
+export interface FocusResponse {
+  unread_count: number;
+  state: NodeState | string;
+}
+
+export interface JumpNextResponse {
+  node_key?: string;
+  tmux_session_id?: string;
+  state?: NodeState | string;
+}
+
+export interface SseSnapshotEvent {
+  tree: TreeResponse;
+  states?: Record<string, unknown>;
+  unread_count: number;
+}
+
+export interface SseStateChangedEvent {
+  node_key: string;
+  tmux_session_id?: string;
+  av_session_id?: string;
+  title?: string;
+  project?: string;
+  profile_id?: string;
+  state: NodeState;
+  detail?: string;
+  unread_done: boolean;
+  unread_count: number;
+  should_notify: boolean;
+  timestamp: string;
+}
+
+export interface SseTreeUpdatedEvent {
+  reason: string;
+  timestamp: string;
+}
+
+export type WsConnectionStatus = 'connected' | 'reconnecting' | 'disconnected';
