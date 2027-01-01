@@ -1,5 +1,7 @@
 package provider
 
+import "sync"
+
 type Profile struct {
 	ID      string `json:"id"`    // "agy", "agy2", "agy3", "agy4"
 	Label   string `json:"label"` // "agy", "agy2", ...
@@ -50,4 +52,73 @@ type AgentProvider interface {
 	Profiles() []Profile
 	BuildLaunchPlan(req LaunchRequest) (LaunchPlan, error)
 	ParseHook(payload []byte) (*HookSignal, error)
+}
+
+type Registry struct {
+	mu        sync.RWMutex
+	providers []AgentProvider
+	byType    map[string]AgentProvider
+}
+
+func NewRegistry(providers ...AgentProvider) *Registry {
+	r := &Registry{
+		byType: make(map[string]AgentProvider),
+	}
+	for _, p := range providers {
+		r.Register(p)
+	}
+	return r
+}
+
+func (r *Registry) Register(p AgentProvider) {
+	if p == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.byType[p.Type()]; !exists {
+		r.providers = append(r.providers, p)
+	} else {
+		for i, cur := range r.providers {
+			if cur.Type() == p.Type() {
+				r.providers[i] = p
+				break
+			}
+		}
+	}
+	r.byType[p.Type()] = p
+}
+
+func (r *Registry) Get(agentType string) (AgentProvider, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	p, ok := r.byType[agentType]
+	return p, ok
+}
+
+func (r *Registry) AllProfiles() []Profile {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []Profile
+	for _, p := range r.providers {
+		out = append(out, p.Profiles()...)
+	}
+	return out
+}
+
+func (r *Registry) FindProfile(profileID string) (*Profile, bool) {
+	if profileID == "" {
+		return nil, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, p := range r.providers {
+		for _, prof := range p.Profiles() {
+			if prof.ID == profileID {
+				cp := prof
+				return &cp, true
+			}
+		}
+	}
+	return nil, false
 }
