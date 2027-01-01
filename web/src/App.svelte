@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import AuthGate from './lib/components/AuthGate.svelte';
+  import DeriveModal from './lib/components/DeriveModal.svelte';
   import { appStore } from './lib/stores/app.svelte';
   import type { TreeNode } from './lib/types';
   import { isJumpUrgentShortcut } from './lib/utils/terminalKeys';
@@ -80,6 +81,20 @@
               <button
                 type="button"
                 class="btn"
+                onclick={() => appStore.openDeriveModal(activeNode)}
+              >
+                续接 / 分叉子会话
+              </button>
+              <button
+                type="button"
+                class="btn"
+                onclick={() => appStore.openDeriveModal(null)}
+              >
+                + 新建根会话
+              </button>
+              <button
+                type="button"
+                class="btn"
                 disabled={appStore.loadingTree}
                 onclick={() => void appStore.refreshTree(true)}
               >
@@ -130,21 +145,24 @@
             <p>
               {appStore.loadingTree
                 ? '正在同步活跃 tmux 会话与历史节点...'
-                : '当前未聚焦任何会话。启动受管 tmux 会话后可刷新状态，或按 Alt+N / Ctrl+Shift+U 跳至待处理会话。'}
+                : '当前未聚焦任何会话。创建一个新会话开始工作，或按 Alt+N / Ctrl+Shift+U 跳至待处理会话。'}
             </p>
             <button
               type="button"
               class="create-btn"
-              disabled={appStore.loadingTree}
-              onclick={() => void appStore.refreshTree(true)}
+              onclick={() => appStore.openDeriveModal(null)}
             >
-              {appStore.loadingTree ? '同步中...' : '刷新会话状态'}
+              + 新建根会话
             </button>
           </div>
         </div>
       {/if}
     </main>
   </div>
+
+  {#if appStore.deriveModalOpen}
+    <DeriveModal parent={appStore.deriveParentNode} />
+  {/if}
 
   {#if killConfirmNode}
     <div
