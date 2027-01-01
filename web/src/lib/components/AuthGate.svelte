@@ -17,6 +17,52 @@
   let errorText = $state('');
   let submitting = $state(false);
 
+  function extractUrlParams(): { urlToken: string; focusKey: string } {
+    const url = new URL(window.location.href);
+    const urlToken = url.searchParams.get('token') ?? '';
+    let focusKey = url.searchParams.get('focus') ?? '';
+
+    let changed = false;
+    if (urlToken) {
+      url.searchParams.delete('token');
+      changed = true;
+    }
+    if (focusKey) {
+      url.searchParams.delete('focus');
+      changed = true;
+    }
+
+    if (!focusKey && url.hash) {
+      const hash = url.hash.replace(/^#/, '');
+      if (hash.startsWith('focus=')) {
+        focusKey = decodeURIComponent(hash.slice('focus='.length));
+      }
+    }
+
+    if (changed) {
+      window.history.replaceState({}, document.title, url.toString());
+    }
+    return { urlToken, focusKey };
+  }
+
+  function handleHashChange(): void {
+    const hash = window.location.hash.replace(/^#/, '');
+    if (hash.startsWith('focus=')) {
+      const key = decodeURIComponent(hash.slice('focus='.length));
+      if (key) {
+        void appStore.focusNodeByKey(key);
+      }
+    }
+  }
+
+  function handleCustomFocusEvent(ev: Event): void {
+    const detail = (ev as CustomEvent<string | { node_key?: string }>).detail;
+    const key = typeof detail === 'string' ? detail : detail?.node_key;
+    if (key) {
+      void appStore.focusNodeByKey(key);
+    }
+  }
+
   async function verifyToken(candidate: string): Promise<boolean> {
     if (!candidate.trim()) return false;
     const ok = await checkAuth(candidate.trim());
@@ -52,13 +98,56 @@
     }
   }
 
+  let tauriUnlisten: (() => void) | null = null;
+
   onMount(async () => {
     setUnauthorizedHandler(() => {
       authenticated = false;
       errorText = '会话鉴权已失效 (401)，请重新输入 Token';
     });
 
-    const candidate = getStoredToken();
+    (window as unknown as Record<string, unknown>).__agentmuxFocusNode = (nodeKey: string) => {
+      if (nodeKey) {
+        void appStore.focusNodeByKey(nodeKey);
+      }
+    };
+
+    window.addEventListener('hashchange', handleHashChange);
+    window.addEventListener('agentmux://focus-node', handleCustomFocusEvent);
+
+    const w = window as unknown as {
+      __TAURI__?: {
+        event?: {
+          listen?: (
+            event: string,
+            cb: (ev: { payload?: string | { node_key?: string } }) => void,
+          ) => Promise<() => void>;
+        };
+      };
+    };
+    if (w.__TAURI__?.event?.listen) {
+      try {
+        tauriUnlisten = await w.__TAURI__.event.listen('agentmux://focus-node', (ev) => {
+          const payload = ev?.payload;
+          const key = typeof payload === 'string' ? payload : payload?.node_key;
+          if (key) {
+            void appStore.focusNodeByKey(key);
+          }
+        });
+      } catch {
+        // ignore if Tauri IPC not permitted
+      }
+    }
+
+    const { urlToken, focusKey } = extractUrlParams();
+    if (focusKey) {
+      appStore.pendingFocusTarget = focusKey;
+    }
+
+    const candidate = urlToken || getStoredToken();
+    if (urlToken) {
+      setStoredToken(urlToken);
+    }
 
     if (candidate) {
       tokenInput = candidate;
@@ -76,6 +165,11 @@
 
   onDestroy(() => {
     setUnauthorizedHandler(null);
+    window.removeEventListener('hashchange', handleHashChange);
+    window.removeEventListener('agentmux://focus-node', handleCustomFocusEvent);
+    if (tauriUnlisten) {
+      tauriUnlisten();
+    }
   });
 </script>
 
