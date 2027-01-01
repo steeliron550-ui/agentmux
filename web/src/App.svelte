@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import AuthGate from './lib/components/AuthGate.svelte';
   import DeriveModal from './lib/components/DeriveModal.svelte';
+  import SettingsModal from './lib/components/SettingsModal.svelte';
   import TopStatusBar from './lib/components/TopStatusBar.svelte';
   import { appStore } from './lib/stores/app.svelte';
   import type { TreeNode } from './lib/types';
@@ -165,6 +166,10 @@
 
   {#if appStore.deriveModalOpen}
     <DeriveModal parent={appStore.deriveParentNode} />
+  {/if}
+
+  {#if appStore.settingsModalOpen}
+    <SettingsModal />
   {/if}
 
   {#if killConfirmNode}
