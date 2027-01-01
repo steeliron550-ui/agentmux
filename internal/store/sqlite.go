@@ -373,3 +373,34 @@ func (s *Store) ListHiddenSessions(ctx context.Context) ([]HiddenSession, error)
 	}
 	return out, rows.Err()
 }
+
+// GCStaleHiddenSessions removes hidden_sessions rows whose (tmux_session_id, tmux_created_at)
+// are no longer in live.
+func (s *Store) GCStaleHiddenSessions(ctx context.Context, live []TmuxIdentity) (int64, error) {
+	existing, err := s.ListHiddenSessions(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if len(existing) == 0 {
+		return 0, nil
+	}
+
+	liveSet := make(map[TmuxIdentity]struct{}, len(live))
+	for _, l := range live {
+		liveSet[l] = struct{}{}
+	}
+
+	var deleted int64
+	for _, row := range existing {
+		key := TmuxIdentity{TmuxSessionID: row.TmuxSessionID, TmuxCreatedAt: row.TmuxCreatedAt}
+		if _, ok := liveSet[key]; !ok {
+			res, err := s.db.ExecContext(ctx, `DELETE FROM hidden_sessions WHERE tmux_session_id = ? AND tmux_created_at = ?`, row.TmuxSessionID, row.TmuxCreatedAt)
+			if err != nil {
+				return deleted, fmt.Errorf("gc hidden_session (%s,%d): %w", row.TmuxSessionID, row.TmuxCreatedAt, err)
+			}
+			n, _ := res.RowsAffected()
+			deleted += n
+		}
+	}
+	return deleted, nil
+}
