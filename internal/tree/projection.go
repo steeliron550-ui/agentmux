@@ -146,6 +146,35 @@ func (b *Builder) Build(ctx context.Context, refresh bool) (*BuildResult, error)
 		}
 	}
 
+	// Load pending continuations for live sessions
+	pendingByTmux := make(map[string]store.PendingContinuation)
+	if b.store != nil {
+		rows, err := b.store.ListPendingContinuations(ctx, "pending", "failed")
+		if err == nil {
+			liveLookup := make(map[store.TmuxIdentity]*inspectedLive, len(inspected))
+			for i := range inspected {
+				it := &inspected[i]
+				liveLookup[store.TmuxIdentity{TmuxSessionID: it.tmuxSess.ID, TmuxCreatedAt: it.tmuxSess.CreatedAt}] = it
+			}
+			for _, row := range rows {
+				id := store.TmuxIdentity{TmuxSessionID: row.TmuxSessionID, TmuxCreatedAt: row.TmuxCreatedAt}
+				liveMatch, ok := liveLookup[id]
+				if !ok {
+					continue
+				}
+				if liveMatch.detected != nil && liveMatch.detected.RawCID != "" && row.ChildAVSessionID == "" {
+					_ = b.store.UpdatePendingContinuationChild(ctx, row.ID, liveMatch.detected.RawCID, liveMatch.detected.AVSessionID)
+					row.ChildCID = liveMatch.detected.RawCID
+					row.ChildAVSessionID = liveMatch.detected.AVSessionID
+					if b.onPendingCID != nil {
+						b.onPendingCID()
+					}
+				}
+				pendingByTmux[row.TmuxSessionID] = row
+			}
+		}
+	}
+
 	// Determine primary vs duplicate live node keys when multiple tmux sessions share an av_session_id
 	sort.SliceStable(activeLive, func(i, j int) bool {
 		if activeLive[i].tmuxSess.CreatedAt != activeLive[j].tmuxSess.CreatedAt {
@@ -196,7 +225,6 @@ func (b *Builder) Build(ctx context.Context, refresh bool) (*BuildResult, error)
 		b.stateMachine.SyncLiveSessions(liveStateInfos)
 	}
 
-	pendingByTmux := make(map[string]store.PendingContinuation)
 	avSessions := make(map[string]agentsview.Session)
 
 	buildLiveNode := func(it *inspectedLive) *TreeNode {
