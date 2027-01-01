@@ -260,3 +260,22 @@ func (c *HTTPClient) GetSessionsByIDs(ctx context.Context, ids []string) ([]Sess
 
 	return result, nil
 }
+
+func (c *HTTPClient) GetSession(ctx context.Context, id string) (*Session, error) {
+	if id == "" {
+		return nil, errors.New("empty session id")
+	}
+	reqURL := c.baseURL + "/api/v1/sessions/" + url.PathEscape(id)
+	body, status, err := c.doRequest(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, parseAPIError(status, body)
+	}
+	var sess Session
+	if err := json.Unmarshal(body, &sess); err != nil {
+		return nil, fmt.Errorf("decode session %s: %w", id, err)
+	}
+	return &sess, nil
+}
