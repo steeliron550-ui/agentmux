@@ -1,11 +1,16 @@
 import {
   buildEventsUrl,
+  collapseSession,
   deriveSession,
   fetchPreferences,
   fetchTree,
   getJumpNext,
   getStoredToken,
+  killSession,
   postFocus,
+  restoreSession,
+  reviveSession,
+  updatePreferences,
 } from '../api';
 import type {
   AgentTypeFilter,
@@ -14,6 +19,7 @@ import type {
   Preferences,
   Profile,
   ProjectInfo,
+  ReviveResponse,
   SseSnapshotEvent,
   SseStateChangedEvent,
   TreeNode,
@@ -686,6 +692,90 @@ export class AppStore {
     await this.refreshTree(true);
     this.showToast(`已创建会话 ${res.tmux_session_name}`);
     return res;
+  }
+
+  async reviveGhostNode(node: TreeNode): Promise<ReviveResponse | null> {
+    if (!node.av_session_id || !node.raw_cid) {
+      this.showToast('缺少会话 CID，无法复活');
+      return null;
+    }
+    const res = await reviveSession({
+      av_session_id: node.av_session_id,
+      raw_cid: node.raw_cid,
+      profile_id: node.profile_id || this.preferences.default_profile || 'agy',
+      cwd: node.cwd,
+      project: node.project,
+    });
+    this.selectedTmuxSessionID = res.tmux_session_id;
+    this.selectedNodeKey = res.node_key;
+    await this.refreshTree(true);
+    this.showToast(`已复活终端 ${res.tmux_session_name}`);
+    return res;
+  }
+
+  async collapseNode(node: TreeNode): Promise<void> {
+    if (!node.tmux_session_id) return;
+    await collapseSession(node.tmux_session_id);
+    if (this.selectedTmuxSessionID === node.tmux_session_id) {
+      this.selectedTmuxSessionID = '';
+      this.selectedNodeKey = '';
+    }
+    await this.refreshTree(true);
+    this.showToast(`已收起 ${node.title || node.tmux_session_name}`);
+  }
+
+  async restoreNode(node: TreeNode): Promise<void> {
+    if (!node.tmux_session_id) return;
+    await restoreSession(node.tmux_session_id);
+    await this.refreshTree(true);
+    await this.focusNodeByKey(node.tmux_session_id);
+    this.showToast(`已恢复 ${node.title || node.tmux_session_name}`);
+  }
+
+  async killNode(node: TreeNode): Promise<void> {
+    if (!node.tmux_session_id) return;
+    await killSession(node.tmux_session_id);
+    if (this.selectedTmuxSessionID === node.tmux_session_id) {
+      this.selectedTmuxSessionID = '';
+      this.selectedNodeKey = '';
+    }
+    await this.refreshTree(true);
+    this.showToast(`已销毁终端 ${node.tmux_session_name || node.title}`);
+  }
+
+  async savePreferences(partial: Partial<Preferences>): Promise<void> {
+    const updated = await updatePreferences(partial);
+    this.preferences = { ...this.preferences, ...updated };
+    this.applyThemeToDocument();
+  }
+
+  async toggleTheme(): Promise<void> {
+    const next = this.preferences.theme === 'dark' ? 'light' : 'dark';
+    this.preferences = { ...this.preferences, theme: next };
+    this.applyThemeToDocument();
+    try {
+      await updatePreferences({ theme: next });
+    } catch {
+      // keep optimistic UI theme
+    }
+  }
+
+  async adjustFontSize(delta: number): Promise<void> {
+    const next = Math.min(24, Math.max(10, (this.preferences.font_size || 14) + delta));
+    if (next === this.preferences.font_size) return;
+    this.preferences = { ...this.preferences, font_size: next };
+    try {
+      await updatePreferences({ font_size: next });
+    } catch {
+      // keep optimistic font size
+    }
+  }
+
+  openInAgentsView(node: TreeNode | null): void {
+    if (!node?.av_session_id) return;
+    const base = (this.agentsviewPublicUrl || 'https://av.whrpc').replace(/\/+$/, '');
+    const url = `${base}/sessions/${encodeURIComponent(node.av_session_id)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
   }
 }
 
