@@ -1,5 +1,6 @@
 import {
   buildEventsUrl,
+  deriveSession,
   fetchPreferences,
   fetchTree,
   getJumpNext,
@@ -8,6 +9,8 @@ import {
 } from '../api';
 import type {
   AgentTypeFilter,
+  DeriveRequest,
+  DeriveResponse,
   Preferences,
   Profile,
   ProjectInfo,
@@ -182,6 +185,58 @@ export function resolveSelectedNode(
   return null;
 }
 
+export function chooseDefaultProfile(
+  parent: TreeNode | null,
+  prefs: Preferences,
+  availableProfiles: Profile[],
+): string {
+  const validIds = new Set(availableProfiles.map((p) => p.id));
+  if (prefs.profile_strategy === 'inherit' && parent?.profile_id) {
+    if (validIds.size === 0 || validIds.has(parent.profile_id)) {
+      return parent.profile_id;
+    }
+  }
+  if (prefs.default_profile && (validIds.size === 0 || validIds.has(prefs.default_profile))) {
+    return prefs.default_profile;
+  }
+  return availableProfiles[0]?.id ?? 'agy';
+}
+
+export interface DeriveFormValues {
+  parent: TreeNode | null;
+  project: string;
+  cwd: string;
+  agentType: string;
+  profileId: string;
+  launchMode: 'direct' | 'shell';
+  name: string;
+  injectContext: boolean;
+  contextPrompt: string;
+  initialTask: string;
+}
+
+export function buildDerivePayload(values: DeriveFormValues): DeriveRequest {
+  const parentAvId = values.parent?.av_session_id || undefined;
+  const parentNodeKey = values.parent?.node_key || undefined;
+  const trimmedName = values.name.trim();
+  const trimmedTask = values.initialTask.trim();
+  const trimmedContext = values.contextPrompt.trim();
+
+  return {
+    parent_node_key: parentNodeKey,
+    parent_av_session_id: parentAvId,
+    project: values.project.trim(),
+    cwd: values.cwd.trim(),
+    agent_type: values.agentType || 'agy',
+    profile_id: values.profileId || 'agy',
+    launch_mode: values.launchMode,
+    name: trimmedName || undefined,
+    inject_context: values.injectContext && Boolean(parentAvId),
+    context_prompt: values.injectContext && trimmedContext ? trimmedContext : undefined,
+    initial_task: trimmedTask || undefined,
+  };
+}
+
 export function applyStateChangedToTree(
   tree: TreeResponse,
   evt: SseStateChangedEvent,
@@ -288,6 +343,10 @@ export class AppStore {
   loadingTree = $state<boolean>(false);
   actionError = $state<string>('');
   toastMessage = $state<string>('');
+
+  // Modal state
+  deriveModalOpen = $state<boolean>(false);
+  deriveParentNode = $state<TreeNode | null>(null);
 
   // Pending focus target from URL (?focus= / #focus=) or Tauri notification click
   pendingFocusTarget = $state<string>('');
@@ -605,6 +664,28 @@ export class AppStore {
       void this.focusNodeByKey(evt.node_key || evt.tmux_session_id || '');
       notification.close();
     };
+  }
+
+  openDeriveModal(parent: TreeNode | null): void {
+    this.deriveParentNode = parent;
+    this.deriveModalOpen = true;
+  }
+
+  closeDeriveModal(): void {
+    this.deriveModalOpen = false;
+    this.deriveParentNode = null;
+  }
+
+  async submitDerive(values: DeriveFormValues): Promise<DeriveResponse> {
+    const payload = buildDerivePayload(values);
+    const res = await deriveSession(payload);
+    this.closeDeriveModal();
+    this.selectedTmuxSessionID = res.tmux_session_id;
+    this.selectedNodeKey = res.node_key;
+    this.hasAutoSelectedInitial = true;
+    await this.refreshTree(true);
+    this.showToast(`已创建会话 ${res.tmux_session_name}`);
+    return res;
   }
 }
 
