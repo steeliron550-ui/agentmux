@@ -331,3 +331,45 @@ func (s *Store) DeletePendingContinuationByAVID(ctx context.Context, avSessionID
 	_, err := s.db.ExecContext(ctx, `DELETE FROM pending_continuations WHERE child_av_session_id = ?`, avSessionID)
 	return err
 }
+
+// --- hidden_sessions CRUD ---
+
+func (s *Store) HideSession(ctx context.Context, h HiddenSession) error {
+	const q = `
+INSERT INTO hidden_sessions (tmux_session_id, tmux_created_at, tmux_session_name, hidden_at)
+VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+ON CONFLICT(tmux_session_id, tmux_created_at) DO UPDATE SET
+    tmux_session_name = excluded.tmux_session_name,
+    hidden_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');`
+	_, err := s.db.ExecContext(ctx, q, h.TmuxSessionID, h.TmuxCreatedAt, h.TmuxSessionName)
+	if err != nil {
+		return fmt.Errorf("hide session: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) UnhideSession(ctx context.Context, tmuxSessionID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM hidden_sessions WHERE tmux_session_id = ?`, tmuxSessionID)
+	if err != nil {
+		return fmt.Errorf("unhide session %s: %w", tmuxSessionID, err)
+	}
+	return nil
+}
+
+func (s *Store) ListHiddenSessions(ctx context.Context) ([]HiddenSession, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT tmux_session_id, tmux_created_at, tmux_session_name, hidden_at FROM hidden_sessions ORDER BY hidden_at ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("list hidden_sessions: %w", err)
+	}
+	defer rows.Close()
+
+	var out []HiddenSession
+	for rows.Next() {
+		var item HiddenSession
+		if err := rows.Scan(&item.TmuxSessionID, &item.TmuxCreatedAt, &item.TmuxSessionName, &item.HiddenAt); err != nil {
+			return nil, fmt.Errorf("scan hidden_session: %w", err)
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
