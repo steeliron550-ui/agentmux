@@ -10,6 +10,7 @@ import {
   chooseDefaultProfile,
   clearDoneOnNodeInTree,
   filterTreeNodes,
+  interpolateContextPrompt,
   pickNextUrgentNode,
   resolveSelectedNode,
 } from './app.svelte';
@@ -162,7 +163,7 @@ describe('tree filtering, projection, priority jump, and derive payload', () => 
     expect(resolved?.tmux_session_id).toBe('$117');
   });
 
-  it('constructs derive payload with parent context and profile strategy', () => {
+  it('constructs derive payload with parent context interpolation and profile strategy', () => {
     const parent = makeNode({
       node_key: 'av:antigravity-cli:1234-abcd',
       av_session_id: 'antigravity-cli:1234-abcd',
@@ -181,6 +182,12 @@ describe('tree filtering, projection, priority jump, and derive payload', () => 
       ),
     ).toBe('agy2');
 
+    const prompt = interpolateContextPrompt(
+      '前序会话 ID: {{parent_cid}}，继续：',
+      parent,
+    );
+    expect(prompt).toBe('前序会话 ID: 1234-abcd，继续：');
+
     const payload = buildDerivePayload({
       parent,
       project: 'demo',
@@ -190,7 +197,7 @@ describe('tree filtering, projection, priority jump, and derive payload', () => 
       launchMode: 'direct',
       name: '',
       injectContext: true,
-      contextPrompt: '前序会话 ID: 1234-abcd，继续：',
+      contextPrompt: prompt,
       initialTask: '修复测试',
     });
     expect(payload).toEqual({
