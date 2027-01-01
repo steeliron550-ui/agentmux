@@ -106,6 +106,7 @@ func TestProjectionSkeletonPruningOrphansPendingAndCollapsed(t *testing.T) {
 	// Chain in AV:
 	// root -> mid -> liveChild ($10, cid-live)
 	// root -> deadBranch -> deadLeaf (must be pruned!)
+	// collapsedAncestor ($20, cid-collapsed-anc) -> liveGrandchild ($21, cid-grandchild)
 	av := &mockAV{
 		sessions: map[string]agentsview.Session{
 			"antigravity-cli:root": {
@@ -134,25 +135,62 @@ func TestProjectionSkeletonPruningOrphansPendingAndCollapsed(t *testing.T) {
 				DisplayName:     "Dead Branch",
 				ParentSessionID: "antigravity-cli:root",
 			},
+			"antigravity-cli:collapsed-anc": {
+				ID:          "antigravity-cli:collapsed-anc",
+				Agent:       "antigravity-cli",
+				DisplayName: "Collapsed Ancestor",
+				StartedAt:   "2026-12-04T00:00:00Z",
+			},
+			"antigravity-cli:grandchild": {
+				ID:          "antigravity-cli:grandchild",
+				Agent:       "antigravity-cli",
+				DisplayName: "Live Grandchild",
+				StartedAt:   "2026-12-05T00:00:00Z",
+			},
 		},
 		continuations: []agentsview.Continuation{
 			{SessionID: "antigravity-cli:live", PreviousSessionID: "antigravity-cli:mid"},
+			{SessionID: "antigravity-cli:grandchild", PreviousSessionID: "antigravity-cli:collapsed-anc"},
 		},
 	}
 
 	reg := makeTestAGYRegistry(t, map[int]string{
 		101: "live",
+		201: "collapsed-anc",
+		211: "grandchild",
+		301: "", // pending agy session without cid yet
 	})
 
 	tm := &mockTmux{
 		sessions: []tmux.Session{
 			{ID: "$10", Name: "todolist-10", CreatedAt: 1000, CCProject: "todolist"},
+			{ID: "$20", Name: "todolist-2", CreatedAt: 1001, CCProject: "todolist"},
+			{ID: "$21", Name: "todolist-21", CreatedAt: 1002, CCProject: "todolist"},
+			{ID: "$30", Name: "pending-child", CreatedAt: 1003, CCProject: "todolist"},
 			{ID: "$40", Name: "orphan-shell", CreatedAt: 1004},
 		},
 		panes: []tmux.Pane{
 			{SessionID: "$10", WindowID: "@1", WindowActive: true, PaneID: "%10", PaneActive: true, Command: "agy", PID: 101},
+			{SessionID: "$20", WindowID: "@2", WindowActive: true, PaneID: "%20", PaneActive: true, Command: "agy", PID: 201},
+			{SessionID: "$21", WindowID: "@3", WindowActive: true, PaneID: "%21", PaneActive: true, Command: "agy", PID: 211},
+			{SessionID: "$30", WindowID: "@4", WindowActive: true, PaneID: "%30", PaneActive: true, Command: "zsh", PID: 301},
 			{SessionID: "$40", WindowID: "@5", WindowActive: true, PaneID: "%40", PaneActive: true, Command: "zsh", PID: 401},
 		},
+	}
+
+	// Hide $20 (which is also an ancestor of live $21!)
+	if err := st.HideSession(ctx, store.HiddenSession{TmuxSessionID: "$20", TmuxCreatedAt: 1001, TmuxSessionName: "todolist-2"}); err != nil {
+		t.Fatal(err)
+	}
+	// Pending continuation: $30 -> antigravity-cli:mid (0ms tree attachment before cid exists)
+	if _, err := st.UpsertPendingContinuation(ctx, store.PendingContinuation{
+		TmuxSessionID:     "$30",
+		TmuxSessionName:   "pending-child",
+		TmuxCreatedAt:     1003,
+		AgentType:         "agy",
+		ParentAVSessionID: "antigravity-cli:mid",
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	sm := state.NewMachine(st)
@@ -163,17 +201,23 @@ func TestProjectionSkeletonPruningOrphansPendingAndCollapsed(t *testing.T) {
 	}
 
 	// Roots should have:
-	// 1. orphan-shell (live shell)
-	// 2. antigravity-cli:root (ghost) -> antigravity-cli:mid (ghost, NO compression) -> [Active Child (live)]
-	if len(res.Tree.Roots) != 2 {
-		t.Fatalf("len(Roots) = %d, want 2: %+v", len(res.Tree.Roots), res.Tree.Roots)
+	// 1. antigravity-cli:collapsed-anc (ghost, Collapsed: true) -> antigravity-cli:grandchild (live)
+	// 2. orphan-shell (live shell)
+	// 3. antigravity-cli:root (ghost) -> antigravity-cli:mid (ghost, NO compression) -> [Active Child (live), pending-child (live, PendingSync=true)]
+	if len(res.Tree.Roots) != 3 {
+		t.Fatalf("len(Roots) = %d, want 3: %+v", len(res.Tree.Roots), res.Tree.Roots)
+	}
+	if len(res.Tree.Collapsed) != 1 || res.Tree.Collapsed[0].TmuxSessionID != "$20" {
+		t.Fatalf("unexpected Collapsed: %+v", res.Tree.Collapsed)
 	}
 
-	var rootNode, orphanNode *TreeNode
+	var rootNode, collapsedAncNode, orphanNode *TreeNode
 	for _, r := range res.Tree.Roots {
 		switch r.AVSessionID {
 		case "antigravity-cli:root":
 			rootNode = r
+		case "antigravity-cli:collapsed-anc":
+			collapsedAncNode = r
 		default:
 			if r.TmuxSessionID == "$40" {
 				orphanNode = r
@@ -189,8 +233,25 @@ func TestProjectionSkeletonPruningOrphansPendingAndCollapsed(t *testing.T) {
 		t.Fatalf("expected only mid child under root (dead branch pruned), got %+v", rootNode.Children)
 	}
 	mid := rootNode.Children[0]
-	if mid.Kind != "ghost" || len(mid.Children) != 1 {
-		t.Fatalf("expected ghost mid with 1 live child (Active Child), got %+v", mid)
+	if mid.Kind != "ghost" || len(mid.Children) != 2 {
+		t.Fatalf("expected ghost mid with 2 live children (Active Child + pending-child), got %+v", mid)
+	}
+	var sawPending bool
+	for _, ch := range mid.Children {
+		if ch.TmuxSessionID == "$30" {
+			sawPending = true
+			if !ch.PendingSync || ch.PendingStatus != "pending" {
+				t.Errorf("expected PendingSync=true on $30, got %+v", ch)
+			}
+		}
+	}
+	if !sawPending {
+		t.Errorf("pending continuation child $30 missing under mid")
+	}
+
+	if collapsedAncNode == nil || collapsedAncNode.Kind != "ghost" || !collapsedAncNode.Collapsed ||
+		len(collapsedAncNode.Children) != 1 || collapsedAncNode.Children[0].TmuxSessionID != "$21" {
+		t.Fatalf("collapsed ancestor edge case failed: %+v", collapsedAncNode)
 	}
 
 	if orphanNode == nil || orphanNode.AgentType != "shell" {
