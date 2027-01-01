@@ -1,6 +1,10 @@
 package provider
 
-import "sync"
+import (
+	"path/filepath"
+	"strings"
+	"sync"
+)
 
 type Profile struct {
 	ID      string `json:"id"`    // "agy", "agy2", "agy3", "agy4"
@@ -121,4 +125,50 @@ func (r *Registry) FindProfile(profileID string) (*Profile, bool) {
 		}
 	}
 	return nil, false
+}
+
+func IsShellCommand(cmd string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(cmd)))
+	base = strings.TrimPrefix(base, "-")
+	switch base {
+	case "zsh", "bash", "sh", "fish", "nu", "dash":
+		return true
+	default:
+		return false
+	}
+}
+
+func AgentPriority(agentType string) int {
+	switch agentType {
+	case "agy":
+		return 30
+	case "claude":
+		return 20
+	case "shell":
+		return 2
+	case "other":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func (r *Registry) InspectPane(paneCmd string, panePID int, paneTitle string) (*DetectedSession, error) {
+	r.mu.RLock()
+	providers := append([]AgentProvider(nil), r.providers...)
+	r.mu.RUnlock()
+
+	for _, p := range providers {
+		if p.MatchCommand(paneCmd, panePID) {
+			det, err := p.InspectPane(paneCmd, panePID, paneTitle)
+			if err == nil && det != nil {
+				return det, nil
+			}
+		}
+	}
+
+	if IsShellCommand(paneCmd) {
+		return &DetectedSession{AgentType: "shell"}, nil
+	}
+	return &DetectedSession{AgentType: "other"}, nil
 }
