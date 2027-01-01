@@ -1,7 +1,12 @@
 package tmux
 
 import (
+	"bytes"
+	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -44,4 +49,134 @@ func ShellQuote(s string) string {
 		return "''"
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
+type Session struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	CreatedAt  int64  `json:"created_at"`
+	ActivityAt int64  `json:"activity_at"`
+	Attached   bool   `json:"attached"`
+	CCProject  string `json:"cc_project"`
+}
+
+type Pane struct {
+	SessionID      string `json:"session_id"`
+	WindowID       string `json:"window_id"`
+	WindowActive   bool   `json:"window_active"`
+	WindowBellFlag bool   `json:"window_bell_flag"`
+	PaneID         string `json:"pane_id"`
+	PaneActive     bool   `json:"pane_active"`
+	Command        string `json:"command"`
+	PID            int    `json:"pid"`
+	Title          string `json:"title"`
+	CWD            string `json:"cwd"`
+}
+
+type NewSessionOpts struct {
+	Name      string
+	CWD       string
+	CCProject string
+	Command   string
+}
+
+type Runner interface {
+	Run(ctx context.Context, args ...string) (string, error)
+}
+
+type Client interface {
+	ListSessions(ctx context.Context) ([]Session, error)
+	ListPanes(ctx context.Context) ([]Pane, error)
+	NewSession(ctx context.Context, opts NewSessionOpts) (Session, error)
+	RenameSession(ctx context.Context, tmuxID, newName string) error
+	KillSession(ctx context.Context, tmuxID string) error
+	SendKeysLiteral(ctx context.Context, target, text string) error
+	SendKeys(ctx context.Context, target string, keys ...string) error
+	CapturePane(ctx context.Context, paneID string, lines int) (string, error)
+	SetOption(ctx context.Context, tmuxID, key, value string) error
+	Bin() string
+	Socket() string
+}
+
+type ExecRunner struct {
+	TmuxBin string
+	Socket  string
+}
+
+func ResolveTmuxBinary() string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidate := filepath.Join(home, ".local", "bin", "tmux")
+		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+			return candidate
+		}
+	}
+	if p, err := exec.LookPath("tmux"); err == nil {
+		return p
+	}
+	return "tmux"
+}
+
+func (r *ExecRunner) Run(ctx context.Context, args ...string) (string, error) {
+	bin := r.TmuxBin
+	if bin == "" {
+		bin = ResolveTmuxBinary()
+	}
+	fullArgs := make([]string, 0, len(args)+2)
+	if r.Socket != "" {
+		fullArgs = append(fullArgs, "-L", r.Socket)
+	}
+	fullArgs = append(fullArgs, args...)
+
+	cmd := exec.CommandContext(ctx, bin, fullArgs...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		errText := strings.TrimSpace(stderr.String())
+		if errText == "" {
+			errText = err.Error()
+		}
+		return stdout.String(), fmt.Errorf("tmux %s: %w (%s)", strings.Join(args, " "), err, errText)
+	}
+	return stdout.String(), nil
+}
+
+type ExecClient struct {
+	runner Runner
+	bin    string
+	socket string
+}
+
+func NewClient(socket string) *ExecClient {
+	bin := ResolveTmuxBinary()
+	return &ExecClient{
+		runner: &ExecRunner{TmuxBin: bin, Socket: socket},
+		bin:    bin,
+		socket: socket,
+	}
+}
+
+func NewClientWithRunner(runner Runner, bin, socket string) *ExecClient {
+	if bin == "" {
+		bin = "tmux"
+	}
+	return &ExecClient{
+		runner: runner,
+		bin:    bin,
+		socket: socket,
+	}
+}
+
+func (c *ExecClient) Bin() string    { return c.bin }
+func (c *ExecClient) Socket() string { return c.socket }
+
+func isNoServerError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no server running") ||
+		strings.Contains(msg, "no current client") ||
+		strings.Contains(msg, "error connecting to") ||
+		strings.Contains(msg, "no sessions")
 }
