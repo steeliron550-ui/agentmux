@@ -148,3 +148,28 @@ flowchart LR
 
 ---
 
+## 4. 数据存储与接口草案
+
+伴生服务本地仅维护一个极轻量的 SQLite 数据库（如 `~/.local/share/<project-name>/state.db`），不复制 AgentsView 历史数据：
+
+- `pending_continuations`：`tmux_session_id`, `tmux_session_name`, `agent_type`, `child_cid`, `parent_av_session_id`, `status (pending|synced|failed)`, `created_at`, `synced_at`
+- `hidden_sessions`：`tmux_session_id`, `tmux_created_at`, `hidden_at`（用 `session_id + created_at` 防止重启后同名误匹配）
+- `runtime_states`：`session_key`, `agent_type`, `state`, `detail`, `updated_at`, `unread_done`（也可放内存 + 轻量快照）
+- `preferences`：默认启动模式（`direct` / `shell`）、默认 Agent/profile、是否默认携带父会话 ID、提示词模板、主题/字号
+
+---
+
+## 5. 分阶段实施路线
+
+| 阶段 | 目标与交付物 | 验收标准 |
+|---|---|---|
+| **Phase 1：远端服务 + 活跃投影树 + 基础终端闭环** | 搭建独立 Go + Web 项目部署至 `whr-pc-ubuntu`（`systemd --user` + Caddy `https://av.whrpc/term/`）：抽象 `AgentProvider`（v1 实现 AGY）、全量 `tmux` 列表 + 类型/项目筛选、AgentsView 树拉取与完整骨架祖先投影、收起/恢复与销毁、派生子会话（直启/Shell 可配 + 可选父会话 ID 注入 + `pending_continuations` 自动落库）、`xterm.js` 单焦点终端。 | 浏览器打开 `https://av.whrpc/term/` 即可日常使用，树形关系与 AgentsView 双向一致。 |
+| **Phase 2：状态机与注意力提醒** | 接入通用 `/api/hooks/{agent}`（v1 落 AGY Hooks）+ `tmux` bell/OSC 检测，完成 `working` / `waiting_input` / `done` / `idle` 状态流（SSE 推送）、未读计数、一键跳待处理节点快捷键、Web 通知。 | 等待审批时秒级橙色高亮，完成后绿色未读高亮，切入自动消红。 |
+| **Phase 3：Windows Tauri 薄客户端** | 构建 Windows Tauri v2 薄壳 `.exe`：加载 `https://av.whrpc/term/`、快捷键独占透传、系统托盘常驻、Windows 原生 Toast（点击定位节点）+ 任务栏闪烁。 | 替代 Windows Terminal 成为主力入口，关窗最小化到托盘，无误关快捷键与漏提醒。 |
+
+---
+
+## 6. 待确认项
+
+1. **最终项目名**（不限定 `agy`，面向多 Agent 工具）：例如 `agentsterm`（与 `agentsview` 对仗）、`agenttree`、`agentmux` 或你偏好的名字？
+2. **确认后是否直接开工 Phase 1**？
