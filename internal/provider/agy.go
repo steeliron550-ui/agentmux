@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 var AGYColors = []string{
@@ -132,4 +133,61 @@ func (p *AGYProvider) discoverProfiles() []Profile {
 		})
 	}
 	return profiles
+}
+
+func (p *AGYProvider) profileByID(id string) *Profile {
+	for i := range p.profiles {
+		if p.profiles[i].ID == id {
+			cp := p.profiles[i]
+			return &cp
+		}
+	}
+	return nil
+}
+
+func (p *AGYProvider) profileByDataDir(dir string) *Profile {
+	clean := filepath.Clean(dir)
+	for i := range p.profiles {
+		if filepath.Clean(p.profiles[i].DataDir) == clean {
+			cp := p.profiles[i]
+			return &cp
+		}
+	}
+	// Dynamically match accN even if wrapper wasn't scanned earlier
+	if m := accPathRe.FindStringSubmatch(filepath.ToSlash(clean)); len(m) == 2 {
+		id := "agy" + m[1]
+		if prof := p.profileByID(id); prof != nil {
+			return prof
+		}
+		n, _ := strconv.Atoi(m[1])
+		color := AGYColors[0]
+		if n >= 1 {
+			color = AGYColors[(n-1)%len(AGYColors)]
+		}
+		return &Profile{
+			ID:      id,
+			Label:   id,
+			Color:   color,
+			DataDir: clean,
+			Binary:  filepath.Join(p.binDir, id),
+		}
+	}
+	return nil
+}
+
+func (p *AGYProvider) resolveAppDataDir(val string) string {
+	if val == "" {
+		return ""
+	}
+	if strings.HasPrefix(val, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Clean(filepath.Join(home, val[2:]))
+		}
+	}
+	if filepath.IsAbs(val) {
+		return filepath.Clean(val)
+	}
+	// Relative --app_data_dir in agy is relative to ~/.gemini/ (parent of mainDir)
+	base := filepath.Dir(p.mainDir)
+	return filepath.Clean(filepath.Join(base, val))
 }
