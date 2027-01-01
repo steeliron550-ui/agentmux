@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/steeliron550-ui/agentmux/internal/agentsview"
@@ -114,6 +115,96 @@ func (b *Builder) ScanLiveSessions(ctx context.Context) ([]state.LiveSessionInfo
 	}
 	inspected := b.inspectAllSessions(sessions, panes, hiddenSet)
 	return toStateLiveSessions(inspected), nil
+}
+
+// Build constructs the active projection tree and updates state.Machine's live session registry.
+func (b *Builder) Build(ctx context.Context, refresh bool) (*BuildResult, error) {
+	if refresh && b.av != nil {
+		b.av.InvalidateCache()
+	}
+
+	sessions, panes, err := b.fetchTmuxState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hiddenSet, err := b.loadAndGCHidden(ctx, sessions)
+	if err != nil {
+		return nil, err
+	}
+
+	inspected := b.inspectAllSessions(sessions, panes, hiddenSet)
+
+	// Separate active (non-collapsed) vs collapsed sessions
+	var activeLive []*inspectedLive
+	var collapsedLive []*inspectedLive
+	for i := range inspected {
+		item := &inspected[i]
+		if item.hidden {
+			collapsedLive = append(collapsedLive, item)
+		} else {
+			activeLive = append(activeLive, item)
+		}
+	}
+
+	// Determine primary vs duplicate live node keys when multiple tmux sessions share an av_session_id
+	sort.SliceStable(activeLive, func(i, j int) bool {
+		if activeLive[i].tmuxSess.CreatedAt != activeLive[j].tmuxSess.CreatedAt {
+			return activeLive[i].tmuxSess.CreatedAt < activeLive[j].tmuxSess.CreatedAt
+		}
+		return NaturalLess(activeLive[i].tmuxSess.ID, activeLive[j].tmuxSess.ID)
+	})
+
+	primaryByAV := make(map[string]*inspectedLive)
+	hiddenByAV := make(map[string]*inspectedLive)
+	for _, it := range collapsedLive {
+		if it.detected != nil && it.detected.AVSessionID != "" {
+			if _, exists := hiddenByAV[it.detected.AVSessionID]; !exists {
+				hiddenByAV[it.detected.AVSessionID] = it
+			}
+		}
+	}
+
+	for _, it := range activeLive {
+		avID := ""
+		if it.detected != nil {
+			avID = it.detected.AVSessionID
+		}
+		if avID != "" {
+			if _, taken := primaryByAV[avID]; !taken {
+				primaryByAV[avID] = it
+				it.nodeKey = "av:" + avID
+				continue
+			}
+		}
+		it.nodeKey = fmt.Sprintf("tmux:%s:%d", it.tmuxSess.ID, it.tmuxSess.CreatedAt)
+	}
+	for _, it := range collapsedLive {
+		avID := ""
+		if it.detected != nil {
+			avID = it.detected.AVSessionID
+		}
+		if avID != "" {
+			it.nodeKey = "av:" + avID
+		} else {
+			it.nodeKey = fmt.Sprintf("tmux:%s:%d", it.tmuxSess.ID, it.tmuxSess.CreatedAt)
+		}
+	}
+
+	// Sync live sessions into state.Machine before reading node states
+	liveStateInfos := toStateLiveSessions(inspected)
+	if b.stateMachine != nil {
+		b.stateMachine.SyncLiveSessions(liveStateInfos)
+	}
+
+	return &BuildResult{
+		Tree: &TreeResponse{
+			Roots:     []*TreeNode{},
+			Collapsed: []*TreeNode{},
+			Projects:  collectProjects(b.projects, nil, nil),
+			SyncedAt:  time.Now().UTC().Format(time.RFC3339),
+		},
+		LiveSessions: liveStateInfos,
+	}, nil
 }
 
 func (b *Builder) fetchTmuxState(ctx context.Context) ([]tmux.Session, []tmux.Pane, error) {
