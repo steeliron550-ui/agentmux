@@ -125,6 +125,37 @@
     transition: background-color 0.12s ease;
   }
 
+  .tree-row:hover {
+    background: var(--bg-hover);
+  }
+
+  .tree-row.selected {
+    background: var(--bg-selected);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+
+  .tree-row.waiting {
+    background: rgba(249, 115, 22, 0.12);
+  }
+
+  .tree-row.waiting.selected {
+    background: rgba(249, 115, 22, 0.22);
+    box-shadow: inset 2px 0 0 #f97316;
+  }
+
+  .tree-row.done:not(.selected) {
+    background: rgba(34, 197, 94, 0.08);
+  }
+
+  .tree-row.ghost {
+    color: var(--text-muted);
+    opacity: 0.78;
+  }
+
+  .tree-row.ghost:hover {
+    opacity: 0.96;
+  }
+
   .chevron-btn {
     width: 14px;
     height: 16px;
@@ -150,6 +181,63 @@
     border-radius: 50%;
     flex-shrink: 0;
     background: #6e7681;
+  }
+
+  .state-dot.state-working {
+    background: #06b6d4;
+    box-shadow: 0 0 0 0 rgba(6, 182, 212, 0.7);
+    animation: pulse-cyan 1.6s infinite;
+  }
+
+  .state-dot.state-waiting_input {
+    background: #f97316;
+    box-shadow: 0 0 0 0 rgba(249, 115, 22, 0.8);
+    animation: pulse-orange 1.2s infinite;
+  }
+
+  .state-dot.state-done {
+    background: #22c55e;
+    box-shadow: 0 0 6px rgba(34, 197, 94, 0.7);
+  }
+
+  .state-dot.state-idle,
+  .state-dot.state-shell,
+  .state-dot.state-other {
+    background: #64748b;
+    opacity: 0.65;
+  }
+
+  .ghost-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    border: 1.5px dashed var(--text-muted);
+    flex-shrink: 0;
+    box-sizing: border-box;
+  }
+
+  @keyframes pulse-cyan {
+    0% {
+      box-shadow: 0 0 0 0 rgba(6, 182, 212, 0.7);
+    }
+    70% {
+      box-shadow: 0 0 0 5px rgba(6, 182, 212, 0);
+    }
+    100% {
+      box-shadow: 0 0 0 0 rgba(6, 182, 212, 0);
+    }
+  }
+
+  @keyframes pulse-orange {
+    0% {
+      box-shadow: 0 0 0 0 rgba(249, 115, 22, 0.85);
+    }
+    70% {
+      box-shadow: 0 0 0 6px rgba(249, 115, 22, 0);
+    }
+    100% {
+      box-shadow: 0 0 0 0 rgba(249, 115, 22, 0);
+    }
   }
 
   .node-title {
