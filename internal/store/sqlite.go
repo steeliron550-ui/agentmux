@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -466,4 +467,117 @@ func (s *Store) ListRuntimeStates(ctx context.Context) ([]RuntimeState, error) {
 func (s *Store) DeleteRuntimeState(ctx context.Context, sessionKey string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM runtime_states WHERE session_key = ?`, sessionKey)
 	return err
+}
+
+func isAllowedPreferenceKey(k string) bool {
+	switch k {
+	case "launch_mode", "profile_strategy", "default_profile",
+		"inject_parent_context", "context_prompt_template",
+		"theme", "font_size", "notify_on_waiting", "notify_on_done":
+		return true
+	default:
+		return false
+	}
+}
+
+func applyPreferenceKV(p *Preferences, key string, raw []byte) error {
+	switch key {
+	case "launch_mode":
+		var v string
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return fmt.Errorf("invalid launch_mode: %w", err)
+		}
+		if v != "direct" && v != "shell" {
+			return fmt.Errorf("invalid launch_mode %q", v)
+		}
+		p.LaunchMode = v
+	case "profile_strategy":
+		var v string
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return fmt.Errorf("invalid profile_strategy: %w", err)
+		}
+		if v != "inherit" && v != "fixed" {
+			return fmt.Errorf("invalid profile_strategy %q", v)
+		}
+		p.ProfileStrategy = v
+	case "default_profile":
+		var v string
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return fmt.Errorf("invalid default_profile: %w", err)
+		}
+		if v == "" {
+			return errors.New("default_profile cannot be empty")
+		}
+		p.DefaultProfile = v
+	case "inject_parent_context":
+		var v bool
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return fmt.Errorf("invalid inject_parent_context: %w", err)
+		}
+		p.InjectParentContext = v
+	case "context_prompt_template":
+		var v string
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return fmt.Errorf("invalid context_prompt_template: %w", err)
+		}
+		p.ContextPromptTemplate = v
+	case "theme":
+		var v string
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return fmt.Errorf("invalid theme: %w", err)
+		}
+		if v != "light" && v != "dark" {
+			return fmt.Errorf("invalid theme %q", v)
+		}
+		p.Theme = v
+	case "font_size":
+		var v int
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return fmt.Errorf("invalid font_size: %w", err)
+		}
+		if v < 10 {
+			v = 10
+		} else if v > 24 {
+			v = 24
+		}
+		p.FontSize = v
+	case "notify_on_waiting":
+		var v bool
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return fmt.Errorf("invalid notify_on_waiting: %w", err)
+		}
+		p.NotifyOnWaiting = v
+	case "notify_on_done":
+		var v bool
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return fmt.Errorf("invalid notify_on_done: %w", err)
+		}
+		p.NotifyOnDone = v
+	}
+	return nil
+}
+
+func marshalNormalizedPreference(p *Preferences, key string) ([]byte, error) {
+	switch key {
+	case "launch_mode":
+		return json.Marshal(p.LaunchMode)
+	case "profile_strategy":
+		return json.Marshal(p.ProfileStrategy)
+	case "default_profile":
+		return json.Marshal(p.DefaultProfile)
+	case "inject_parent_context":
+		return json.Marshal(p.InjectParentContext)
+	case "context_prompt_template":
+		return json.Marshal(p.ContextPromptTemplate)
+	case "theme":
+		return json.Marshal(p.Theme)
+	case "font_size":
+		return json.Marshal(p.FontSize)
+	case "notify_on_waiting":
+		return json.Marshal(p.NotifyOnWaiting)
+	case "notify_on_done":
+		return json.Marshal(p.NotifyOnDone)
+	default:
+		return nil, fmt.Errorf("unknown preference key %q", key)
+	}
 }
