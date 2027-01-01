@@ -1,6 +1,11 @@
 import type {
   DeriveRequest,
   DeriveResponse,
+  FocusRequest,
+  FocusResponse,
+  JumpNextResponse,
+  Preferences,
+  PreferencesResponse,
   ReviveRequest,
   ReviveResponse,
   TreeResponse,
@@ -206,4 +211,36 @@ export function deleteContinuation(avId: string): Promise<void> {
   return request<void>(`./api/continuations/${encodeURIComponent(avId)}`, {
     method: 'DELETE',
   });
+}
+
+export function postFocus(payload: FocusRequest): Promise<FocusResponse> {
+  return request<FocusResponse>('./api/focus', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getJumpNext(): Promise<JumpNextResponse> {
+  return request<JumpNextResponse>('./api/jump-next', { method: 'GET' });
+}
+
+export function fetchPreferences(): Promise<PreferencesResponse> {
+  return request<PreferencesResponse>('./api/preferences', { method: 'GET' });
+}
+
+export function updatePreferences(partial: Partial<Preferences>): Promise<Preferences> {
+  return request<Preferences>('./api/preferences', {
+    method: 'PUT',
+    body: JSON.stringify(partial),
+  });
+}
+
+export async function uploadClipboardImage(blob: Blob, filename = 'clipboard.png'): Promise<string> {
+  const form = new FormData();
+  form.append('file', blob, filename);
+  const res = await request<{ path: string }>('./api/uploads/image', {
+    method: 'POST',
+    body: form,
+  });
+  return res.path;
 }
