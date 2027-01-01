@@ -191,6 +191,21 @@ export function resolveSelectedNode(
   return null;
 }
 
+export function resolveParentCID(parent: TreeNode | null): string {
+  if (!parent) return '';
+  if (parent.raw_cid) return parent.raw_cid;
+  if (parent.av_session_id) {
+    const idx = parent.av_session_id.indexOf(':');
+    return idx >= 0 ? parent.av_session_id.slice(idx + 1) : parent.av_session_id;
+  }
+  return '';
+}
+
+export function interpolateContextPrompt(template: string, parent: TreeNode | null): string {
+  const cid = resolveParentCID(parent);
+  return template.replace(/\{\{\s*parent_cid\s*\}\}/g, cid);
+}
+
 export function chooseDefaultProfile(
   parent: TreeNode | null,
   prefs: Preferences,
