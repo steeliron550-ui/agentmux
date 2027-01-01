@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"context"
 	"sort"
 	"strings"
@@ -655,6 +656,89 @@ func (m *Machine) HandleHook(_ context.Context, sig *provider.HookSignal) error 
 		m.Broadcast(*evt)
 	}
 	return nil
+}
+
+// HandleBellOrOSC processes Layer 2 bell/OSC signals from PTY stream or tmux window_bell_flag.
+func (m *Machine) HandleBellOrOSC(tmuxID, detail string) {
+	if tmuxID == "" {
+		return
+	}
+	var evt *SSEEvent
+	m.mu.Lock()
+	rec := m.resolveRecordLocked("", tmuxID, "")
+	if rec != nil {
+		now := m.now()
+		if now.Sub(rec.lastBellAt) >= 2*time.Second {
+			eligible := rec.state == StateWorking ||
+				(rec.state == StateIdle && (rec.agentType == "agy" || rec.agentType == "claude"))
+			if eligible {
+				rec.lastBellAt = now
+				evt = m.applyTransitionLocked(rec, StateWaitingInput, strings.TrimSpace(detail), false)
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	if evt != nil {
+		m.Broadcast(*evt)
+	}
+}
+
+// HandlePTYOutput processes Layer 3 stdout activity bursts (>32 non-control bytes in 500ms).
+func (m *Machine) HandlePTYOutput(tmuxID string, chunk []byte) {
+	if tmuxID == "" || len(chunk) == 0 {
+		return
+	}
+	nonCtrl := countNonControlBytes(chunk)
+	now := m.now()
+
+	var evt *SSEEvent
+	m.mu.Lock()
+	rec := m.resolveRecordLocked("", tmuxID, "")
+	if rec != nil {
+		rec.lastOutputAt = now
+		if nonCtrl > 0 {
+			if rec.burstStart.IsZero() || now.Sub(rec.burstStart) > 500*time.Millisecond {
+				rec.burstStart = now
+				rec.burstBytes = nonCtrl
+			} else {
+				rec.burstBytes += nonCtrl
+			}
+			if !rec.hasHooks && (rec.agentType == "claude" || rec.agentType == "other") &&
+				(rec.state == StateIdle || rec.state == StateOther || rec.state == StateDone) && rec.burstBytes > 32 {
+				evt = m.applyTransitionLocked(rec, StateWorking, "", false)
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	if evt != nil {
+		m.Broadcast(*evt)
+	}
+}
+
+// HandlePTYInput detects Enter (\r / \n) sent by user to clear waiting_input/done.
+func (m *Machine) HandlePTYInput(tmuxID string, data []byte) {
+	if tmuxID == "" || !bytes.ContainsAny(data, "\r\n") {
+		return
+	}
+	var evt *SSEEvent
+	m.mu.Lock()
+	rec := m.resolveRecordLocked("", tmuxID, "")
+	if rec != nil {
+		rec.lastOutputAt = m.now()
+		switch rec.state {
+		case StateWaitingInput:
+			evt = m.applyTransitionLocked(rec, StateWorking, "", false)
+		case StateDone:
+			evt = m.applyTransitionLocked(rec, StateIdle, "", false)
+		}
+	}
+	m.mu.Unlock()
+
+	if evt != nil {
+		m.Broadcast(*evt)
+	}
 }
 
 // SetFocus records active focused node for a client and clears done -> idle (never waiting_input).
