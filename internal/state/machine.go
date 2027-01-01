@@ -216,6 +216,55 @@ func (m *Machine) loadInitialStates(ctx context.Context) {
 	}
 }
 
+// Start runs background persistence & SSE heartbeat loops until ctx is cancelled.
+func (m *Machine) Start(ctx context.Context) {
+	go m.persistLoop(ctx)
+	go m.heartbeatLoop(ctx)
+}
+
+func (m *Machine) persistLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			// Drain remaining queued states before exit
+			for {
+				select {
+				case item := <-m.persistCh:
+					if m.store != nil {
+						saveCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+						_ = m.store.UpsertRuntimeState(saveCtx, item)
+						cancel()
+					}
+				default:
+					return
+				}
+			}
+		case item := <-m.persistCh:
+			if m.store != nil {
+				saveCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				_ = m.store.UpsertRuntimeState(saveCtx, item)
+				cancel()
+			}
+		}
+	}
+}
+
+func (m *Machine) heartbeatLoop(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			m.Broadcast(SSEEvent{
+				Event: "heartbeat",
+				Data:  HeartbeatPayload{TS: m.now().Format(time.RFC3339)},
+			})
+		}
+	}
+}
+
 func (r *sessionRecord) toSessionState() SessionState {
 	return SessionState{
 		NodeKey:       r.nodeKey,
