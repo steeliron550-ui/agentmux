@@ -196,12 +196,121 @@ func (b *Builder) Build(ctx context.Context, refresh bool) (*BuildResult, error)
 		b.stateMachine.SyncLiveSessions(liveStateInfos)
 	}
 
+	pendingByTmux := make(map[string]store.PendingContinuation)
+	avSessions := make(map[string]agentsview.Session)
+
+	buildLiveNode := func(it *inspectedLive) *TreeNode {
+		var avSess *agentsview.Session
+		avID := ""
+		rawCID := ""
+		agentType := "other"
+		profileID := ""
+		profileColor := ""
+		pbTitle := ""
+		if it.detected != nil {
+			agentType = it.detected.AgentType
+			rawCID = it.detected.RawCID
+			avID = it.detected.AVSessionID
+			pbTitle = it.detected.Title
+			if it.detected.Profile != nil {
+				profileID = it.detected.Profile.ID
+				profileColor = it.detected.Profile.Color
+			}
+		}
+		if avID != "" {
+			if s, ok := avSessions[avID]; ok {
+				avSess = &s
+			}
+		}
+
+		title := resolveLiveTitle(pbTitle, avSess, it.tmuxSess.Name)
+		project := it.project
+		projectColor := it.projectColor
+		cwd := it.selectedPane.CWD
+		var startedAt, endedAt string
+		var msgCount int
+		if avSess != nil {
+			startedAt = avSess.StartedAt
+			endedAt = avSess.EndedAt
+			msgCount = avSess.MessageCount
+			if cwd == "" {
+				cwd = avSess.CWD
+			}
+			if project == "" && avSess.Project != "" {
+				project = avSess.Project
+				projectColor = b.projects.ColorFor(project)
+			}
+		}
+
+		nodeState := defaultFallbackState(agentType)
+		stateDetail := ""
+		unreadDone := false
+		if b.stateMachine != nil {
+			st := b.stateMachine.GetNodeState(it.nodeKey, it.tmuxSess.ID, avID, agentType)
+			nodeState = st.State
+			stateDetail = st.Detail
+			unreadDone = st.UnreadDone
+		}
+
+		node := &TreeNode{
+			NodeKey:         it.nodeKey,
+			Kind:            "live",
+			AgentType:       agentType,
+			ProfileID:       profileID,
+			ProfileColor:    profileColor,
+			Title:           title,
+			Project:         project,
+			ProjectColor:    projectColor,
+			CWD:             cwd,
+			AVSessionID:     avID,
+			RawCID:          rawCID,
+			TmuxSessionID:   it.tmuxSess.ID,
+			TmuxSessionName: it.tmuxSess.Name,
+			AgentPaneID:     it.selectedPane.PaneID,
+			TmuxCreatedAt:   it.tmuxSess.CreatedAt,
+			TmuxAttached:    it.tmuxSess.Attached,
+			Collapsed:       it.hidden,
+			State:           nodeState,
+			StateDetail:     stateDetail,
+			UnreadDone:      unreadDone,
+			StartedAt:       startedAt,
+			EndedAt:         endedAt,
+			MessageCount:    msgCount,
+			Children:        []*TreeNode{},
+		}
+		if pending, ok := pendingByTmux[it.tmuxSess.ID]; ok {
+			node.PendingSync = true
+			node.PendingStatus = pending.Status
+		}
+		return node
+	}
+
+	// Build live root nodes
+	roots := make([]*TreeNode, 0, len(activeLive))
+	for _, it := range activeLive {
+		roots = append(roots, buildLiveNode(it))
+	}
+
+	// Build collapsed list
+	collapsedNodes := make([]*TreeNode, 0, len(collapsedLive))
+	for _, it := range collapsedLive {
+		collapsedNodes = append(collapsedNodes, buildLiveNode(it))
+	}
+
+	sortTreeRecursive(roots)
+	sortCollapsed(collapsedNodes)
+
+	// Unread count & project list
+	unreadCount := countUnreadRecursive(roots)
+	projects := collectProjects(b.projects, roots, collapsedNodes)
+
 	return &BuildResult{
 		Tree: &TreeResponse{
-			Roots:     []*TreeNode{},
-			Collapsed: []*TreeNode{},
-			Projects:  collectProjects(b.projects, nil, nil),
-			SyncedAt:  time.Now().UTC().Format(time.RFC3339),
+			Roots:       roots,
+			Collapsed:   collapsedNodes,
+			UnreadCount: unreadCount,
+			Projects:    projects,
+			SyncedAt:    time.Now().UTC().Format(time.RFC3339),
 		},
 		LiveSessions: liveStateInfos,
 	}, nil
