@@ -355,6 +355,59 @@ func defaultFallbackState(agentType string) string {
 	}
 }
 
+func wouldCreateCycle(childKey, parentKey string, parentEdge map[string]string) bool {
+	cur := parentKey
+	visited := map[string]bool{childKey: true}
+	for steps := 0; steps < 128 && cur != ""; steps++ {
+		if visited[cur] {
+			return true
+		}
+		visited[cur] = true
+		cur = parentEdge[cur]
+	}
+	return false
+}
+
+func countUnreadRecursive(nodes []*TreeNode) int {
+	total := 0
+	for _, n := range nodes {
+		if n.Kind == "live" && !n.Collapsed && (n.State == state.StateWaitingInput || n.UnreadDone) {
+			total++
+		}
+		total += countUnreadRecursive(n.Children)
+	}
+	return total
+}
+
+func collectProjects(reg *config.ProjectRegistry, roots, collapsed []*TreeNode) []string {
+	seen := make(map[string]struct{})
+	if reg != nil {
+		for _, p := range reg.Projects {
+			if p.Name != "" {
+				seen[p.Name] = struct{}{}
+			}
+		}
+	}
+	var walk func([]*TreeNode)
+	walk = func(nodes []*TreeNode) {
+		for _, n := range nodes {
+			if n.Project != "" {
+				seen[n.Project] = struct{}{}
+			}
+			walk(n.Children)
+		}
+	}
+	walk(roots)
+	walk(collapsed)
+
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Slice(out, func(i, j int) bool { return NaturalLess(out[i], out[j]) })
+	return out
+}
+
 // NaturalLess compares strings with embedded numbers ordered numerically (e.g. "proj-2" < "proj-10").
 func NaturalLess(a, b string) bool {
 	ia, ib := 0, 0
