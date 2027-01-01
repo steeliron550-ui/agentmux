@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -546,6 +547,91 @@ func wrapResilientShell(innerCmd string) string {
 		innerCmd,
 	)
 	return "sh -lc " + tmux.ShellQuote(script)
+}
+
+func (p *AGYProvider) ParseHook(payload []byte) (*HookSignal, error) {
+	if len(bytes.TrimSpace(payload)) == 0 {
+		return nil, errors.New("empty agy hook payload")
+	}
+	var raw struct {
+		HookEventName         string   `json:"hookEventName"`
+		HookEventNameSnake    string   `json:"hook_event_name"`
+		ConversationID        string   `json:"conversationId"`
+		SessionID             string   `json:"session_id"`
+		CWD                   string   `json:"cwd"`
+		WorkspacePaths        []string `json:"workspacePaths"`
+		TranscriptPath        string   `json:"transcriptPath"`
+		ArtifactDirectoryPath string   `json:"artifactDirectoryPath"`
+		TerminationReason     string   `json:"terminationReason"`
+		Error                 any      `json:"error"`
+		LastUserInput         string   `json:"lastUserInput"`
+		ToolCall              *struct {
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		} `json:"toolCall"`
+	}
+	if err := json.Unmarshal(payload, &raw); err != nil {
+		return nil, fmt.Errorf("parse agy hook payload: %w", err)
+	}
+
+	rawEvent := firstNonEmpty(raw.HookEventName, raw.HookEventNameSnake)
+	normEvent := normalizeAGYHookEvent(rawEvent)
+	if normEvent == "" {
+		return nil, fmt.Errorf("unknown agy hook event %q", rawEvent)
+	}
+
+	cid := firstNonEmpty(raw.ConversationID, raw.SessionID)
+	avID := ""
+	if cid != "" {
+		avID = "antigravity-cli:" + cid
+	}
+
+	cwd := raw.CWD
+	if cwd == "" && len(raw.WorkspacePaths) > 0 {
+		cwd = raw.WorkspacePaths[0]
+	}
+
+	profileID := "agy"
+	for _, pathHint := range []string{raw.TranscriptPath, raw.ArtifactDirectoryPath} {
+		if m := accPathRe.FindStringSubmatch(filepath.ToSlash(pathHint)); len(m) == 2 {
+			profileID = "agy" + m[1]
+			break
+		}
+	}
+
+	sig := &HookSignal{
+		AgentType:   "agy",
+		RawCID:      cid,
+		AVSessionID: avID,
+		ProfileID:   profileID,
+		EventName:   normEvent,
+		CWD:         cwd,
+	}
+
+	if raw.ToolCall != nil {
+		sig.ToolName = raw.ToolCall.Name
+		if normEvent == "pre_tool" && isAGYWaitingTool(raw.ToolCall.Name) {
+			sig.WaitingHint = true
+			sig.Detail = extractToolDetail(raw.ToolCall.Name, raw.ToolCall.Args)
+		}
+	}
+
+	if normEvent == "stop" {
+		if strings.EqualFold(raw.TerminationReason, "USER_CANCELED") {
+			sig.Canceled = true
+		}
+		errStr := extractErrorText(raw.Error)
+		if strings.EqualFold(raw.TerminationReason, "ERROR") || errStr != "" {
+			if errStr == "" {
+				errStr = "Stopped with error"
+			}
+			sig.ErrorText = errStr
+			sig.WaitingHint = true
+			sig.Detail = errStr
+		}
+	}
+
+	return sig, nil
 }
 
 func normalizeAGYHookEvent(ev string) string {
