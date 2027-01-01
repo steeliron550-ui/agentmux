@@ -1,8 +1,12 @@
+import { fetchPreferences } from '../api';
 import type {
   AgentTypeFilter,
   Preferences,
   Profile,
+  ProjectInfo,
   TreeNode,
+  TreeResponse,
+  WsConnectionStatus,
 } from '../types';
 
 export const DEFAULT_PREFERENCES: Preferences = {
@@ -109,3 +113,153 @@ export function findNodePath(
   }
   return [];
 }
+
+/**
+ * Resolves the active node across tree updates while keeping PTY identity stable
+ * when a node's `node_key` upgrades from `tmux:...` to `av:...`.
+ */
+export function resolveSelectedNode(
+  tree: TreeResponse,
+  selectedTmuxSessionID: string,
+  selectedNodeKey: string,
+): TreeNode | null {
+  if (selectedTmuxSessionID) {
+    const byTmux = findNodeInTree(
+      tree.roots,
+      (n) => n.kind === 'live' && n.tmux_session_id === selectedTmuxSessionID,
+    );
+    if (byTmux) return byTmux;
+  }
+  if (selectedNodeKey) {
+    const byKey = findNodeInTree(tree.roots, (n) => n.node_key === selectedNodeKey);
+    if (byKey) return byKey;
+  }
+  return null;
+}
+
+function createClientId(): string {
+  try {
+    const existing = sessionStorage.getItem('agentmux_client_id');
+    if (existing) return existing;
+    const id =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `web-${Math.random().toString(36).slice(2, 10)}`;
+    sessionStorage.setItem('agentmux_client_id', id);
+    return id;
+  } catch {
+    return `web-${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+export class AppStore {
+  tree = $state<TreeResponse>({
+    roots: [],
+    collapsed: [],
+    unread_count: 0,
+    projects: [],
+    synced_at: '',
+  });
+  preferences = $state<Preferences>({ ...DEFAULT_PREFERENCES });
+  profiles = $state<Profile[]>([...DEFAULT_PROFILES]);
+  configuredProjects = $state<ProjectInfo[]>([]);
+  agentsviewPublicUrl = $state<string>('https://av.whrpc');
+
+  typeFilter = $state<AgentTypeFilter>('all');
+  projectFilter = $state<string>('');
+  selectedNodeKey = $state<string>('');
+  selectedTmuxSessionID = $state<string>('');
+  wsStatus = $state<WsConnectionStatus>('disconnected');
+  sseConnected = $state<boolean>(false);
+  loadingTree = $state<boolean>(false);
+  actionError = $state<string>('');
+  toastMessage = $state<string>('');
+
+  // Pending focus target from URL (?focus= / #focus=) or Tauri notification click
+  pendingFocusTarget = $state<string>('');
+
+  readonly clientId = createClientId();
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  filteredRoots = $derived.by(() =>
+    filterTreeNodes(this.tree.roots, this.typeFilter, this.projectFilter),
+  );
+
+  filteredCollapsed = $derived.by(() => {
+    if (this.typeFilter === 'all' && !this.projectFilter) return this.tree.collapsed;
+    return this.tree.collapsed.filter((n) =>
+      matchesNodeFilter(n, this.typeFilter, this.projectFilter),
+    );
+  });
+
+  selectedNode = $derived.by(() =>
+    resolveSelectedNode(this.tree, this.selectedTmuxSessionID, this.selectedNodeKey),
+  );
+
+  breadcrumbs = $derived.by(() => {
+    if (!this.selectedTmuxSessionID && !this.selectedNodeKey) return [] as TreeNode[];
+    return findNodePath(
+      this.tree.roots,
+      (n) =>
+        (this.selectedTmuxSessionID &&
+          n.kind === 'live' &&
+          n.tmux_session_id === this.selectedTmuxSessionID) ||
+        (Boolean(this.selectedNodeKey) && n.node_key === this.selectedNodeKey),
+    );
+  });
+
+  allProjects = $derived.by(() => {
+    const names = new Set<string>();
+    for (const p of this.configuredProjects) {
+      if (p.name) names.add(p.name);
+    }
+    for (const p of this.tree.projects ?? []) {
+      if (p) names.add(p);
+    }
+    for (const n of flattenTree(this.tree.roots)) {
+      if (n.project) names.add(n.project);
+    }
+    for (const n of this.tree.collapsed ?? []) {
+      if (n.project) names.add(n.project);
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  });
+
+  showToast(msg: string, durationMs = 3500): void {
+    this.toastMessage = msg;
+    if (this.toastTimer) clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => {
+      this.toastMessage = '';
+    }, durationMs);
+  }
+
+  applyThemeToDocument(): void {
+    if (typeof document === 'undefined') return;
+    document.documentElement.dataset.theme = this.preferences.theme || 'dark';
+  }
+
+  async loadPreferences(): Promise<void> {
+    try {
+      const res = await fetchPreferences();
+      if (res.preferences) {
+        this.preferences = { ...DEFAULT_PREFERENCES, ...res.preferences };
+      }
+      if (res.profiles?.length) {
+        this.profiles = res.profiles;
+      }
+      if (res.projects) {
+        this.configuredProjects = res.projects.map((p) =>
+          typeof p === 'string' ? { name: p } : p,
+        );
+      }
+      if (res.agentsview_public_url) {
+        this.agentsviewPublicUrl = res.agentsview_public_url.replace(/\/+$/, '');
+      }
+      this.applyThemeToDocument();
+    } catch (err) {
+      this.actionError = err instanceof Error ? err.message : '加载设置失败';
+    }
+  }
+}
+
+export const appStore = new AppStore();
