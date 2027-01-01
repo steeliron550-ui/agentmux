@@ -1,4 +1,10 @@
-import type { TreeResponse } from './types';
+import type {
+  DeriveRequest,
+  DeriveResponse,
+  ReviveRequest,
+  ReviveResponse,
+  TreeResponse,
+} from './types';
 
 export const TOKEN_STORAGE_KEY = 'agentmux_token';
 
@@ -148,4 +154,56 @@ export async function checkAuth(tokenOverride?: string): Promise<boolean> {
 export function fetchTree(refresh = false): Promise<TreeResponse> {
   const url = refresh ? './api/tree?refresh=1' : './api/tree';
   return request<TreeResponse>(url, { method: 'GET' });
+}
+
+export function deriveSession(payload: DeriveRequest): Promise<DeriveResponse> {
+  return request<DeriveResponse>('./api/sessions/derive', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function reviveSession(payload: ReviveRequest): Promise<ReviveResponse> {
+  return request<ReviveResponse>('./api/sessions/revive', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function renameSession(tmuxId: string, name: string, full = false): Promise<void> {
+  return request<void>(`./api/sessions/${encodeURIComponent(tmuxId)}/rename`, {
+    method: 'PATCH',
+    body: JSON.stringify({ name, full }),
+  });
+}
+
+export function collapseSession(tmuxId: string): Promise<void> {
+  return request<void>(`./api/sessions/${encodeURIComponent(tmuxId)}/collapse`, {
+    method: 'POST',
+  });
+}
+
+export function restoreSession(tmuxId: string): Promise<void> {
+  return request<void>(`./api/sessions/${encodeURIComponent(tmuxId)}/restore`, {
+    method: 'POST',
+  });
+}
+
+export function killSession(tmuxId: string): Promise<void> {
+  return request<void>(`./api/sessions/${encodeURIComponent(tmuxId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function setContinuation(childKey: string, previousSessionId: string): Promise<void> {
+  return request<void>(`./api/continuations/${encodeURIComponent(childKey)}`, {
+    method: 'PUT',
+    body: JSON.stringify({ previous_session_id: previousSessionId }),
+  });
+}
+
+export function deleteContinuation(avId: string): Promise<void> {
+  return request<void>(`./api/continuations/${encodeURIComponent(avId)}`, {
+    method: 'DELETE',
+  });
 }
