@@ -3,6 +3,7 @@ package tmux
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 )
 
@@ -92,5 +93,71 @@ func TestListSessionsNoServerReturnsEmpty(t *testing.T) {
 	}
 	if len(sessions) != 0 {
 		t.Fatalf("expected empty sessions, got %+v", sessions)
+	}
+}
+
+func TestNewRenameKillSendCapture(t *testing.T) {
+	ctx := context.Background()
+	r := &fakeRunner{
+		fn: func(args []string) (string, error) {
+			if args[0] == "new-session" {
+				return "$200\tautodl-tmp-11\t1797009000\t1797009000\t0\n", nil
+			}
+			if args[0] == "capture-pane" {
+				return "Allow once? [y/n]\n", nil
+			}
+			return "", nil
+		},
+	}
+	c := NewClientWithRunner(r, "tmux", "")
+
+	sess, err := c.NewSession(ctx, NewSessionOpts{
+		Name:      "autodl-tmp-11",
+		CWD:       "/tmp/work",
+		CCProject: "autodl-tmp",
+		Command:   "agy",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.ID != "$200" || sess.Name != "autodl-tmp-11" {
+		t.Fatalf("unexpected created session: %+v", sess)
+	}
+	wantNew := []string{"new-session", "-d", "-P", "-F", "#{session_id}\t#{session_name}\t#{session_created}\t#{session_activity}\t#{session_attached}", "-s", "autodl-tmp-11", "-c", "/tmp/work", "agy"}
+	if !reflect.DeepEqual(r.calls[0].args, wantNew) {
+		t.Errorf("new-session args = %v, want %v", r.calls[0].args, wantNew)
+	}
+	wantSetOpt := []string{"set-option", "-t", "=$200", "@cc_project", "autodl-tmp"}
+	if !reflect.DeepEqual(r.calls[1].args, wantSetOpt) {
+		t.Errorf("set-option args = %v, want %v", r.calls[1].args, wantSetOpt)
+	}
+
+	if err := c.RenameSession(ctx, "$200", "autodl-tmp-99"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SendKeysLiteral(ctx, "%175", "hello world"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := c.CapturePane(ctx, "%175", 10)
+	if err != nil || out != "Allow once? [y/n]\n" {
+		t.Fatalf("CapturePane = (%q, %v)", out, err)
+	}
+	if err := c.KillSession(ctx, "$200"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Invalid IDs rejected before calling runner
+	prevCalls := len(r.calls)
+	if err := c.RenameSession(ctx, "bad-id", "x"); err == nil {
+		t.Error("expected error for invalid RenameSession id")
+	}
+	if err := c.KillSession(ctx, "bad-id"); err == nil {
+		t.Error("expected error for invalid KillSession id")
+	}
+	if _, err := c.CapturePane(ctx, "$200", 10); err == nil {
+		t.Error("expected error for non-pane target in CapturePane")
+	}
+	if len(r.calls) != prevCalls {
+		t.Errorf("runner was called despite validation failure")
 	}
 }
