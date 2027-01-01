@@ -657,6 +657,91 @@ func (m *Machine) HandleHook(_ context.Context, sig *provider.HookSignal) error 
 	return nil
 }
 
+// SetFocus records active focused node for a client and clears done -> idle (never waiting_input).
+func (m *Machine) SetFocus(_ context.Context, clientID, nodeKey, tmuxID string) (unreadCount int, currentState string) {
+	if clientID == "" {
+		clientID = "default"
+	}
+	var evt *SSEEvent
+
+	m.mu.Lock()
+	rec := m.resolveRecordLocked(nodeKey, tmuxID, "")
+	target := focusTarget{
+		nodeKey:       nodeKey,
+		tmuxSessionID: tmuxID,
+	}
+	if rec != nil {
+		if target.tmuxSessionID == "" {
+			target.tmuxSessionID = rec.tmuxSessionID
+		}
+		target.avSessionID = rec.avSessionID
+		if target.nodeKey == "" {
+			target.nodeKey = rec.nodeKey
+		}
+	} else if strings.HasPrefix(nodeKey, "av:") {
+		target.avSessionID = strings.TrimPrefix(nodeKey, "av:")
+		if mapped := m.avToTmux[target.avSessionID]; mapped != "" {
+			target.tmuxSessionID = mapped
+		}
+	}
+	m.focusClients[clientID] = target
+
+	if rec != nil {
+		if rec.state == StateDone {
+			evt = m.applyTransitionLocked(rec, StateIdle, "", false)
+		}
+		currentState = rec.state
+	}
+	unreadCount = m.unreadCountLocked()
+	m.mu.Unlock()
+
+	if evt != nil {
+		m.Broadcast(*evt)
+	}
+	return unreadCount, currentState
+}
+
+func (m *Machine) ClearFocus(clientID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.focusClients, clientID)
+}
+
+// JumpNext returns the highest-priority urgent node (waiting_input > done).
+func (m *Machine) JumpNext() *JumpTarget {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var best *sessionRecord
+	bestPri := 0
+	for _, rec := range m.records {
+		if rec.hidden {
+			continue
+		}
+		pri := 0
+		if rec.state == StateWaitingInput {
+			pri = 3
+		} else if rec.state == StateDone || rec.unreadDone {
+			pri = 2
+		}
+		if pri == 0 {
+			continue
+		}
+		if best == nil || pri > bestPri || (pri == bestPri && rec.updatedAt.After(best.updatedAt)) {
+			best = rec
+			bestPri = pri
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	return &JumpTarget{
+		NodeKey:       best.nodeKey,
+		TmuxSessionID: best.tmuxSessionID,
+		State:         best.state,
+	}
+}
+
 func (m *Machine) applyTransitionLocked(rec *sessionRecord, newState, newDetail string, newUnread bool) *SSEEvent {
 	now := m.now()
 	changed := rec.state != newState || rec.detail != newDetail || rec.unreadDone != newUnread
