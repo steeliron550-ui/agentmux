@@ -408,6 +408,53 @@ func collectProjects(reg *config.ProjectRegistry, roots, collapsed []*TreeNode) 
 	return out
 }
 
+func sortTreeRecursive(nodes []*TreeNode) {
+	if len(nodes) == 0 {
+		return
+	}
+	sort.SliceStable(nodes, func(i, j int) bool {
+		a, b := nodes[i], nodes[j]
+		// Ghosts sorted by StartedAt ascending, then NodeKey
+		if a.Kind == "ghost" && b.Kind == "ghost" {
+			if a.StartedAt != b.StartedAt {
+				if a.StartedAt == "" {
+					return false
+				}
+				if b.StartedAt == "" {
+					return true
+				}
+				return a.StartedAt < b.StartedAt
+			}
+			return NaturalLess(a.NodeKey, b.NodeKey)
+		}
+		// Live nodes sort by Title / TmuxSessionName using natural ordering
+		aLabel := a.Title
+		if aLabel == "" {
+			aLabel = a.TmuxSessionName
+		}
+		bLabel := b.Title
+		if bLabel == "" {
+			bLabel = b.TmuxSessionName
+		}
+		if aLabel != bLabel {
+			return NaturalLess(aLabel, bLabel)
+		}
+		return NaturalLess(a.NodeKey, b.NodeKey)
+	})
+	for _, n := range nodes {
+		sortTreeRecursive(n.Children)
+	}
+}
+
+func sortCollapsed(nodes []*TreeNode) {
+	sort.SliceStable(nodes, func(i, j int) bool {
+		if nodes[i].TmuxSessionName != nodes[j].TmuxSessionName {
+			return NaturalLess(nodes[i].TmuxSessionName, nodes[j].TmuxSessionName)
+		}
+		return NaturalLess(nodes[i].TmuxSessionID, nodes[j].TmuxSessionID)
+	})
+}
+
 // NaturalLess compares strings with embedded numbers ordered numerically (e.g. "proj-2" < "proj-10").
 func NaturalLess(a, b string) bool {
 	ia, ib := 0, 0
