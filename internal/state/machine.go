@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/steeliron550-ui/agentmux/internal/provider"
 	"github.com/steeliron550-ui/agentmux/internal/store"
 )
 
@@ -556,6 +557,104 @@ func (m *Machine) isFocusedLocked(rec *sessionRecord) bool {
 		}
 	}
 	return false
+}
+
+// HandleHook ingests a normalized HookSignal (Layer 1) in <1ms without blocking on SQLite.
+func (m *Machine) HandleHook(_ context.Context, sig *provider.HookSignal) error {
+	if sig == nil {
+		return nil
+	}
+
+	var evt *SSEEvent
+	m.mu.Lock()
+	rec := m.resolveRecordLocked("", "", sig.AVSessionID)
+	if rec == nil {
+		now := m.now()
+		nodeKey := ""
+		if sig.AVSessionID != "" {
+			nodeKey = "av:" + sig.AVSessionID
+		}
+		rec = &sessionRecord{
+			nodeKey:      nodeKey,
+			avSessionID:  sig.AVSessionID,
+			agentType:    sig.AgentType,
+			profileID:    sig.ProfileID,
+			state:        defaultStateForAgent(sig.AgentType),
+			updatedAt:    now,
+			lastOutputAt: now,
+		}
+		m.records = append(m.records, rec)
+		if sig.AVSessionID != "" {
+			m.byAV[sig.AVSessionID] = rec
+		}
+	}
+	if sig.AgentType != "" {
+		rec.agentType = sig.AgentType
+	}
+	if sig.ProfileID != "" {
+		rec.profileID = sig.ProfileID
+	}
+	rec.hasHooks = true
+
+	var newState, newDetail string
+	var newUnread bool
+	switch sig.EventName {
+	case "session_start":
+		newState = StateIdle
+		newDetail = ""
+		newUnread = false
+	case "pre_invocation":
+		newState = StateWorking
+		newDetail = ""
+		newUnread = false
+	case "pre_tool":
+		if sig.WaitingHint {
+			newState = StateWaitingInput
+			newDetail = sig.Detail
+			newUnread = false
+		} else {
+			newState = StateWorking
+			newDetail = ""
+			newUnread = false
+		}
+	case "post_tool", "post_invocation":
+		newState = StateWorking
+		newDetail = ""
+		newUnread = false
+	case "stop":
+		switch {
+		case sig.Canceled:
+			newState = StateIdle
+			newDetail = ""
+			newUnread = false
+		case sig.ErrorText != "" || sig.WaitingHint:
+			newState = StateWaitingInput
+			if sig.ErrorText != "" {
+				newDetail = sig.ErrorText
+			} else {
+				newDetail = sig.Detail
+			}
+			newUnread = false
+		case m.isFocusedLocked(rec):
+			newState = StateIdle
+			newDetail = ""
+			newUnread = false
+		default:
+			newState = StateDone
+			newDetail = ""
+			newUnread = true
+		}
+	}
+
+	if newState != "" {
+		evt = m.applyTransitionLocked(rec, newState, newDetail, newUnread)
+	}
+	m.mu.Unlock()
+
+	if evt != nil {
+		m.Broadcast(*evt)
+	}
+	return nil
 }
 
 func (m *Machine) applyTransitionLocked(rec *sessionRecord, newState, newDetail string, newUnread bool) *SSEEvent {
