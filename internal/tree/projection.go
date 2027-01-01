@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"unicode"
 
 	"github.com/steeliron550-ui/agentmux/internal/agentsview"
@@ -286,6 +287,72 @@ func toStateLiveSessions(inspected []inspectedLive) []state.LiveSessionInfo {
 		})
 	}
 	return out
+}
+
+func resolveLiveTitle(pbTitle string, avSess *agentsview.Session, tmuxName string) string {
+	if strings.TrimSpace(pbTitle) != "" {
+		return strings.TrimSpace(pbTitle)
+	}
+	if avSess != nil {
+		if strings.TrimSpace(avSess.DisplayName) != "" {
+			return strings.TrimSpace(avSess.DisplayName)
+		}
+		if fm := strings.TrimSpace(avSess.FirstMessage); fm != "" {
+			return truncateRunes(fm, 60)
+		}
+	}
+	return tmuxName
+}
+
+func resolveGhostTitle(s agentsview.Session, fallback string) string {
+	if strings.TrimSpace(s.DisplayName) != "" {
+		return strings.TrimSpace(s.DisplayName)
+	}
+	if fm := strings.TrimSpace(s.FirstMessage); fm != "" {
+		return truncateRunes(fm, 60)
+	}
+	return fallback
+}
+
+func truncateRunes(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "..."
+}
+
+func mapAVAgentToType(avAgent string) string {
+	switch avAgent {
+	case "antigravity-cli", "agy":
+		return "agy"
+	case "claude-code", "claude":
+		return "claude"
+	default:
+		if avAgent != "" {
+			return avAgent
+		}
+		return "other"
+	}
+}
+
+func extractRawCIDFromAV(avID string) string {
+	if idx := strings.Index(avID, ":"); idx >= 0 && idx+1 < len(avID) {
+		return avID[idx+1:]
+	}
+	return avID
+}
+
+func defaultFallbackState(agentType string) string {
+	switch agentType {
+	case "agy", "claude":
+		return state.StateIdle
+	case "shell":
+		return state.StateShell
+	default:
+		return state.StateOther
+	}
 }
 
 // NaturalLess compares strings with embedded numbers ordered numerically (e.g. "proj-2" < "proj-10").
