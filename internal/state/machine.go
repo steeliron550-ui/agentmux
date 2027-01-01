@@ -265,6 +265,156 @@ func (m *Machine) heartbeatLoop(ctx context.Context) {
 	}
 }
 
+// SyncLiveSessions reconciles live tmux sessions with in-memory state records
+// and bidirectional avToTmux / tmuxToAV alias maps.
+func (m *Machine) SyncLiveSessions(sessions []LiveSessionInfo) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	liveTmux := make(map[string]struct{}, len(sessions))
+	for _, info := range sessions {
+		if info.TmuxSessionID != "" {
+			liveTmux[info.TmuxSessionID] = struct{}{}
+		}
+		m.upsertLiveRecordLocked(info)
+	}
+
+	// Prune records whose tmux session disappeared
+	kept := m.records[:0]
+	for _, rec := range m.records {
+		if rec.tmuxSessionID != "" {
+			if _, alive := liveTmux[rec.tmuxSessionID]; !alive {
+				delete(m.byTmux, rec.tmuxSessionID)
+				delete(m.tmuxToAV, rec.tmuxSessionID)
+				if rec.avSessionID != "" && m.avToTmux[rec.avSessionID] == rec.tmuxSessionID {
+					delete(m.avToTmux, rec.avSessionID)
+				}
+				if rec.avSessionID != "" && m.byAV[rec.avSessionID] == rec {
+					delete(m.byAV, rec.avSessionID)
+				}
+				continue
+			}
+		}
+		kept = append(kept, rec)
+	}
+	m.records = kept
+}
+
+func defaultStateForAgent(agentType string) string {
+	switch agentType {
+	case "agy", "claude":
+		return StateIdle
+	case "shell":
+		return StateShell
+	default:
+		return StateOther
+	}
+}
+
+func (m *Machine) upsertLiveRecordLocked(info LiveSessionInfo) *sessionRecord {
+	var recTmux, recAV *sessionRecord
+	if info.TmuxSessionID != "" {
+		recTmux = m.byTmux[info.TmuxSessionID]
+	}
+	if info.AVSessionID != "" {
+		recAV = m.byAV[info.AVSessionID]
+	}
+
+	var rec *sessionRecord
+	switch {
+	case recTmux != nil && recAV != nil && recTmux != recAV:
+		// Merge hook-created AV record with tmux-created record
+		if recAV.updatedAt.After(recTmux.updatedAt) || StatePriority(recAV.state) > StatePriority(recTmux.state) {
+			recTmux.state = recAV.state
+			recTmux.detail = recAV.detail
+			recTmux.unreadDone = recAV.unreadDone
+			recTmux.updatedAt = recAV.updatedAt
+		}
+		recTmux.hasHooks = recTmux.hasHooks || recAV.hasHooks
+		m.removeRecordLocked(recAV)
+		rec = recTmux
+	case recTmux != nil:
+		rec = recTmux
+	case recAV != nil:
+		rec = recAV
+	default:
+		now := m.now()
+		rec = &sessionRecord{
+			state:          defaultStateForAgent(info.AgentType),
+			updatedAt:      now,
+			lastOutputAt:   now,
+			tmuxActivityAt: info.ActivityAt,
+		}
+		m.records = append(m.records, rec)
+	}
+
+	// If tmux session was recycled (same $id? rare, or created_at changed), reset stale state
+	if rec.tmuxCreatedAt != 0 && info.TmuxCreatedAt != 0 && rec.tmuxCreatedAt != info.TmuxCreatedAt {
+		rec.state = defaultStateForAgent(info.AgentType)
+		rec.detail = ""
+		rec.unreadDone = false
+		rec.hasHooks = false
+	}
+
+	// If agent upgraded from shell/other to agy/claude and state was shell/other, normalize to idle
+	if (info.AgentType == "agy" || info.AgentType == "claude") && (rec.state == StateShell || rec.state == StateOther) {
+		rec.state = StateIdle
+	}
+
+	if info.NodeKey != "" {
+		rec.nodeKey = info.NodeKey
+	} else if rec.nodeKey == "" {
+		if info.AVSessionID != "" {
+			rec.nodeKey = "av:" + info.AVSessionID
+		} else if info.TmuxSessionID != "" {
+			rec.nodeKey = "tmux:" + info.TmuxSessionID
+		}
+	}
+	if info.TmuxSessionID != "" {
+		rec.tmuxSessionID = info.TmuxSessionID
+		m.byTmux[info.TmuxSessionID] = rec
+	}
+	if info.TmuxCreatedAt != 0 {
+		rec.tmuxCreatedAt = info.TmuxCreatedAt
+	}
+	if info.AVSessionID != "" {
+		rec.avSessionID = info.AVSessionID
+		m.byAV[info.AVSessionID] = rec
+	}
+	if rec.tmuxSessionID != "" && rec.avSessionID != "" {
+		m.avToTmux[rec.avSessionID] = rec.tmuxSessionID
+		m.tmuxToAV[rec.tmuxSessionID] = rec.avSessionID
+	}
+	if info.AgentType != "" {
+		rec.agentType = info.AgentType
+	}
+	if info.ProfileID != "" {
+		rec.profileID = info.ProfileID
+	}
+	if info.Title != "" {
+		rec.title = info.Title
+	} else if rec.title == "" && info.TmuxSessionName != "" {
+		rec.title = info.TmuxSessionName
+	}
+	if info.Project != "" {
+		rec.project = info.Project
+	}
+	if info.AgentPaneID != "" {
+		rec.agentPaneID = info.AgentPaneID
+	}
+	rec.hidden = info.Hidden
+	return rec
+}
+
+func (m *Machine) removeRecordLocked(target *sessionRecord) {
+	for i, r := range m.records {
+		if r == target {
+			m.records = append(m.records[:i], m.records[i+1:]...)
+			break
+		}
+	}
+}
+
 func (r *sessionRecord) toSessionState() SessionState {
 	return SessionState{
 		NodeKey:       r.nodeKey,
