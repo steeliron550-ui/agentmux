@@ -2,11 +2,128 @@ package provider
 
 import (
 	"database/sql"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
 )
+
+func setupFakeProcPID(t *testing.T, procRoot string, pid int, comm string, cmdline []string, children []int, fds map[string]string) {
+	t.Helper()
+	pidDir := filepath.Join(procRoot, fmt.Sprintf("%d", pid))
+	taskDir := filepath.Join(pidDir, "task", fmt.Sprintf("%d", pid))
+	fdDir := filepath.Join(pidDir, "fd")
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(fdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pidDir, "comm"), []byte(comm+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if len(cmdline) > 0 {
+		raw := strings.Join(cmdline, "\x00") + "\x00"
+		if err := os.WriteFile(filepath.Join(pidDir, "cmdline"), []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var childStrs []string
+	for _, c := range children {
+		childStrs = append(childStrs, fmt.Sprintf("%d", c))
+	}
+	if err := os.WriteFile(filepath.Join(taskDir, "children"), []byte(strings.Join(childStrs, " ")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for fdName, target := range fds {
+		if err := os.Symlink(target, filepath.Join(fdDir, fdName)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAGYProfileDiscoveryAndProcInspection(t *testing.T) {
+	tmp := t.TempDir()
+	homeLike := tmp
+	mainDir := filepath.Join(homeLike, ".gemini", "antigravity-cli")
+	profilesDir := filepath.Join(homeLike, ".local", "share", "agy-profiles")
+	binDir := filepath.Join(homeLike, ".local", "bin")
+	procRoot := filepath.Join(tmp, "proc")
+
+	for _, d := range []string{
+		mainDir,
+		filepath.Join(profilesDir, "acc2"),
+		filepath.Join(profilesDir, "acc3", "annotations"),
+		filepath.Join(profilesDir, "acc4"),
+		filepath.Join(profilesDir, "acc99"), // no wrapper in binDir -> ignored
+		binDir,
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bin := range []string{"agy", "agy2", "agy3", "agy4"} {
+		if err := os.WriteFile(filepath.Join(binDir, bin), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cid := "11111111-2222-3333-4444-555555555555"
+	pbtxt := filepath.Join(profilesDir, "acc3", "annotations", cid+".pbtxt")
+	if err := os.WriteFile(pbtxt, []byte(`title:"Fix \\\"Auth\\\" Flow"`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate zsh (100) -> px-run (101) -> agy (102) with relative --app_data_dir and presence lock fd
+	setupFakeProcPID(t, procRoot, 100, "zsh", []string{"-zsh"}, []int{101}, nil)
+	setupFakeProcPID(t, procRoot, 101, "px-run", []string{"px-run", "antigravity3", "agy"}, []int{102}, nil)
+	setupFakeProcPID(t, procRoot, 102, "agy",
+		[]string{filepath.Join(binDir, "agy"), "--app_data_dir=../.local/share/agy-profiles/acc3"},
+		nil,
+		map[string]string{
+			"17": filepath.Join(profilesDir, "acc3", "presence", cid+".lock"),
+		},
+	)
+
+	p := NewAGYProvider(AGYOptions{
+		MainDir:     mainDir,
+		ProfilesDir: profilesDir,
+		BinDir:      binDir,
+		ProcRoot:    procRoot,
+	})
+
+	profiles := p.Profiles()
+	if len(profiles) != 4 {
+		t.Fatalf("len(Profiles) = %d, want 4: %+v", len(profiles), profiles)
+	}
+	if profiles[0].ID != "agy" || profiles[0].Color != "#1565C0" ||
+		profiles[1].ID != "agy2" || profiles[1].Color != "#E65100" ||
+		profiles[2].ID != "agy3" || profiles[2].Color != "#8E24AA" ||
+		profiles[3].ID != "agy4" || profiles[3].Color != "#00838F" {
+		t.Fatalf("unexpected profile colors/ids: %+v", profiles)
+	}
+
+	if !p.MatchCommand("zsh", 100) {
+		t.Fatalf("expected MatchCommand(zsh, 100) to match descendant agy process")
+	}
+
+	det, err := p.InspectPane("zsh", 100, "")
+	if err != nil {
+		t.Fatalf("InspectPane error = %v", err)
+	}
+	if det.AgentType != "agy" || det.Profile == nil || det.Profile.ID != "agy3" {
+		t.Fatalf("unexpected profile detection: %+v", det)
+	}
+	if det.RawCID != cid || det.AVSessionID != "antigravity-cli:"+cid {
+		t.Fatalf("unexpected cid detection: %+v", det)
+	}
+	if det.Title != `Fix \"Auth\" Flow` {
+		t.Errorf("det.Title = %q, want %q", det.Title, `Fix \"Auth\" Flow`)
+	}
+}
 
 func TestResolveAGYTitleFromSummariesDB(t *testing.T) {
 	dir := t.TempDir()
