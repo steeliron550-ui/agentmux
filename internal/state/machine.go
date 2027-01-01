@@ -3,6 +3,8 @@ package state
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"regexp"
 	"sort"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/steeliron550-ui/agentmux/internal/provider"
 	"github.com/steeliron550-ui/agentmux/internal/store"
+	"github.com/steeliron550-ui/agentmux/internal/tmux"
 )
 
 const (
@@ -267,6 +270,28 @@ func (m *Machine) heartbeatLoop(ctx context.Context) {
 				Event: "heartbeat",
 				Data:  HeartbeatPayload{TS: m.now().Format(time.RFC3339)},
 			})
+		}
+	}
+}
+
+// RunPoller runs the 2-second background tmux poll loop using liveFn to obtain
+// current tmux sessions & pane selections.
+func (m *Machine) RunPoller(ctx context.Context, tmuxClient tmux.Client, liveFn func(context.Context) ([]LiveSessionInfo, error)) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if liveFn == nil {
+				continue
+			}
+			live, err := liveFn(ctx)
+			if err != nil {
+				continue
+			}
+			m.PollTick(ctx, tmuxClient, live)
 		}
 	}
 }
@@ -826,6 +851,131 @@ func (m *Machine) JumpNext() *JumpTarget {
 		NodeKey:       best.nodeKey,
 		TmuxSessionID: best.tmuxSessionID,
 		State:         best.state,
+	}
+}
+
+// PollTick runs one iteration of Layer 2 & Layer 3 detection across live sessions.
+// It only invokes CapturePane when a session is working OR its tmux activity changed.
+func (m *Machine) PollTick(ctx context.Context, tmuxClient tmux.Client, live []LiveSessionInfo) {
+	m.SyncLiveSessions(live)
+
+	type captureReq struct {
+		tmuxID     string
+		paneID     string
+		activityAt int64
+		bellFlag   bool
+	}
+	var toCapture []captureReq
+
+	m.mu.Lock()
+	for _, info := range live {
+		if info.Hidden {
+			continue
+		}
+		rec := m.byTmux[info.TmuxSessionID]
+		if rec == nil {
+			continue
+		}
+		needCapture := info.AgentPaneID != "" && (rec.state == StateWorking || (info.ActivityAt != 0 && info.ActivityAt != rec.tmuxActivityAt))
+		if needCapture || info.BellFlag {
+			toCapture = append(toCapture, captureReq{
+				tmuxID:     info.TmuxSessionID,
+				paneID:     info.AgentPaneID,
+				activityAt: info.ActivityAt,
+				bellFlag:   info.BellFlag,
+			})
+		}
+	}
+	m.mu.Unlock()
+
+	type captureRes struct {
+		req         captureReq
+		captureText string
+		captureSum  string
+	}
+	results := make([]captureRes, 0, len(toCapture))
+	for _, req := range toCapture {
+		res := captureRes{req: req}
+		if tmuxClient != nil && req.paneID != "" && tmux.ValidatePaneID(req.paneID) == nil {
+			if txt, err := tmuxClient.CapturePane(ctx, req.paneID, 10); err == nil {
+				res.captureText = txt
+				sum := sha256.Sum256([]byte(txt))
+				res.captureSum = hex.EncodeToString(sum[:])
+			}
+		}
+		results = append(results, res)
+	}
+
+	var events []SSEEvent
+	now := m.now()
+
+	m.mu.Lock()
+	for _, res := range results {
+		rec := m.byTmux[res.req.tmuxID]
+		if rec == nil {
+			continue
+		}
+
+		activityChanged := res.req.activityAt != 0 && res.req.activityAt != rec.tmuxActivityAt
+		captureChanged := rec.lastCaptureSum != "" && res.captureSum != "" && res.captureSum != rec.lastCaptureSum
+		if res.req.activityAt != 0 {
+			rec.tmuxActivityAt = res.req.activityAt
+		}
+		if res.captureSum != "" {
+			rec.lastCaptureSum = res.captureSum
+		}
+		if captureChanged {
+			rec.lastOutputAt = now
+		}
+
+		// Layer 2: tmux window_bell_flag
+		if res.req.bellFlag && now.Sub(rec.lastBellAt) >= 2*time.Second {
+			eligible := rec.state == StateWorking ||
+				(rec.state == StateIdle && (rec.agentType == "agy" || rec.agentType == "claude"))
+			if eligible {
+				rec.lastBellAt = now
+				if evt := m.applyTransitionLocked(rec, StateWaitingInput, lastNonEmptyLine(res.captureText), false); evt != nil {
+					events = append(events, *evt)
+				}
+				continue
+			}
+		}
+
+		// Layer 2: >=8s output silence + approval prompt regex while working
+		if rec.state == StateWorking && now.Sub(rec.lastOutputAt) >= 8*time.Second {
+			if matchLine := matchApprovalPrompt(res.captureText); matchLine != "" {
+				if evt := m.applyTransitionLocked(rec, StateWaitingInput, matchLine, false); evt != nil {
+					events = append(events, *evt)
+				}
+				continue
+			}
+		}
+
+		// Layer 3: non-hooked claude/other activity fallback
+		if !rec.hasHooks && (rec.agentType == "claude" || rec.agentType == "other") {
+			if activityChanged && captureChanged && (rec.state == StateIdle || rec.state == StateOther) {
+				if evt := m.applyTransitionLocked(rec, StateWorking, "", false); evt != nil {
+					events = append(events, *evt)
+				}
+				continue
+			}
+			if rec.state == StateWorking && now.Sub(rec.lastOutputAt) >= 5*time.Second {
+				if m.isFocusedLocked(rec) {
+					if evt := m.applyTransitionLocked(rec, StateIdle, "", false); evt != nil {
+						events = append(events, *evt)
+					}
+				} else {
+					if evt := m.applyTransitionLocked(rec, StateDone, "", true); evt != nil {
+						events = append(events, *evt)
+					}
+				}
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	for _, evt := range events {
+		m.Broadcast(evt)
 	}
 }
 
