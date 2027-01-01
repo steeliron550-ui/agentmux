@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -545,4 +546,80 @@ func wrapResilientShell(innerCmd string) string {
 		innerCmd,
 	)
 	return "sh -lc " + tmux.ShellQuote(script)
+}
+
+func normalizeAGYHookEvent(ev string) string {
+	switch ev {
+	case "SessionStart", "session_start":
+		return "session_start"
+	case "PreInvocation", "pre_invocation":
+		return "pre_invocation"
+	case "PreToolUse", "pre_tool":
+		return "pre_tool"
+	case "PostToolUse", "post_tool":
+		return "post_tool"
+	case "PostInvocation", "post_invocation":
+		return "post_invocation"
+	case "Stop", "stop":
+		return "stop"
+	default:
+		return ""
+	}
+}
+
+func isAGYWaitingTool(name string) bool {
+	switch name {
+	case "ask_question", "AskUserQuestion", "ExitPlanMode":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractToolDetail(toolName string, args map[string]any) string {
+	for _, key := range []string{"question", "prompt", "message", "title", "plan"} {
+		if v, ok := args[key]; ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	if qs, ok := args["questions"].([]any); ok && len(qs) > 0 {
+		if first, ok := qs[0].(map[string]any); ok {
+			if q, ok := first["question"].(string); ok && strings.TrimSpace(q) != "" {
+				return strings.TrimSpace(q)
+			}
+		}
+	}
+	return toolName
+}
+
+func extractErrorText(v any) string {
+	if v == nil {
+		return ""
+	}
+	switch t := v.(type) {
+	case string:
+		return strings.TrimSpace(t)
+	case map[string]any:
+		for _, k := range []string{"message", "error", "detail"} {
+			if s, ok := t[k].(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+		b, err := json.Marshal(t)
+		if err == nil {
+			return string(b)
+		}
+	}
+	return fmt.Sprintf("%v", v)
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
