@@ -198,6 +198,49 @@ func (p *AGYProvider) resolveAppDataDir(val string) string {
 	return filepath.Clean(filepath.Join(base, val))
 }
 
+func (p *AGYProvider) inspectProcPresenceFD(pid int) (cid string, profileDir string) {
+	fdDir := filepath.Join(p.procRoot, strconv.Itoa(pid), "fd")
+	entries, err := os.ReadDir(fdDir)
+	if err != nil {
+		return "", ""
+	}
+	for _, entry := range entries {
+		target, err := os.Readlink(filepath.Join(fdDir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		slash := filepath.ToSlash(target)
+		if m := presenceLockRe.FindStringSubmatch(slash); len(m) == 2 {
+			cid = m[1]
+			// <profileDir>/presence/<cid>.lock -> Go up 2 dirs
+			profileDir = filepath.Clean(filepath.Dir(filepath.Dir(target)))
+			return cid, profileDir
+		}
+	}
+	return "", ""
+}
+
+func extractAppDataDir(args []string) string {
+	flags := []string{
+		"--app_data_dir", "-app_data_dir",
+		"--app-data-dir", "-app-data-dir",
+		"--gemini_dir", "-gemini_dir",
+		"--gemini-dir", "-gemini-dir",
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		for _, fl := range flags {
+			if arg == fl && i+1 < len(args) {
+				return args[i+1]
+			}
+			if strings.HasPrefix(arg, fl+"=") {
+				return strings.TrimPrefix(arg, fl+"=")
+			}
+		}
+	}
+	return ""
+}
+
 // ResolveAGYTitle resolves a conversation title from:
 // 1. <profileDir>/annotations/<cid>.pbtxt
 // 2. <profileDir>/conversation_summaries.db (opened read-only WITHOUT immutable=1)
