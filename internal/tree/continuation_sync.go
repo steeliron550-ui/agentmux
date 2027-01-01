@@ -79,5 +79,79 @@ func (s *ContinuationSyncer) SyncOnce(ctx context.Context) error {
 	if s.store == nil {
 		return nil
 	}
+	pending, err := s.store.ListPendingContinuations(ctx, "pending")
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	sessions, err := s.tmux.ListSessions(ctx)
+	if err != nil {
+		return err
+	}
+	liveByID := make(map[string]tmux.Session, len(sessions))
+	for _, ts := range sessions {
+		liveByID[ts.ID] = ts
+	}
+
+	var panesBySess map[string][]tmux.Pane
+	needPaneInspect := false
+	for _, row := range pending {
+		if row.ChildAVSessionID == "" {
+			needPaneInspect = true
+			break
+		}
+	}
+	if needPaneInspect {
+		panes, err := s.tmux.ListPanes(ctx)
+		if err == nil {
+			panesBySess = make(map[string][]tmux.Pane)
+			for _, p := range panes {
+				panesBySess[p.SessionID] = append(panesBySess[p.SessionID], p)
+			}
+		}
+	}
+
+	changed := false
+	reason := ""
+
+	for _, row := range pending {
+		ts, alive := liveByID[row.TmuxSessionID]
+		if !alive || (row.TmuxCreatedAt != 0 && ts.CreatedAt != row.TmuxCreatedAt) {
+			if row.ChildAVSessionID == "" {
+				if err := s.store.DeletePendingContinuationByID(ctx, row.ID); err == nil {
+					changed = true
+					reason = "pending_pruned"
+				}
+			} else {
+				if err := s.store.MarkPendingContinuationFailed(ctx, row.ID, "tmux session closed before sync"); err == nil {
+					changed = true
+					reason = "pending_failed"
+				}
+			}
+			continue
+		}
+
+		if row.ChildAVSessionID == "" && s.registry != nil {
+			for _, pane := range panesBySess[row.TmuxSessionID] {
+				det, err := s.registry.InspectPane(pane.Command, pane.PID, pane.Title)
+				if err == nil && det != nil && det.AVSessionID != "" {
+					row.ChildCID = det.RawCID
+					row.ChildAVSessionID = det.AVSessionID
+					if err := s.store.UpdatePendingContinuationChild(ctx, row.ID, det.RawCID, det.AVSessionID); err == nil {
+						changed = true
+						reason = "pending_cid_detected"
+					}
+					break
+				}
+			}
+		}
+	}
+
+	if changed && s.onUpdate != nil {
+		s.onUpdate(reason)
+	}
 	return nil
 }
