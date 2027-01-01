@@ -2,6 +2,7 @@
   import {
     appStore,
     chooseDefaultProfile,
+    interpolateContextPrompt,
   } from '../stores/app.svelte';
   import type { TreeNode } from '../types';
 
@@ -13,6 +14,8 @@
   let profileId = $state('agy');
   let launchMode = $state<'direct' | 'shell'>('direct');
   let name = $state('');
+  let injectContext = $state(false);
+  let contextPrompt = $state('');
   let initialTask = $state('');
   let submitting = $state(false);
   let errorText = $state('');
@@ -26,6 +29,11 @@
     profileId = chooseDefaultProfile(p, prefs, appStore.profiles);
     launchMode = prefs.launch_mode || 'direct';
     name = '';
+    const hasParentAV = Boolean(p?.av_session_id);
+    injectContext = hasParentAV && Boolean(prefs.inject_parent_context);
+    contextPrompt = hasParentAV
+      ? interpolateContextPrompt(prefs.context_prompt_template || '', p)
+      : '';
     initialTask = '';
     errorText = '';
   });
@@ -53,8 +61,8 @@
         profileId,
         launchMode,
         name,
-        injectContext: false,
-        contextPrompt: '',
+        injectContext,
+        contextPrompt,
         initialTask,
       });
     } catch (err) {
@@ -180,6 +188,22 @@
       </div>
     </div>
 
+    {#if parent?.av_session_id}
+      <div class="context-box">
+        <label class="checkbox-row">
+          <input type="checkbox" bind:checked={injectContext} />
+          <span>携带父会话上下文参考</span>
+        </label>
+        {#if injectContext}
+          <input
+            class="context-input"
+            bind:value={contextPrompt}
+            placeholder="前序会话参考提示词..."
+          />
+        {/if}
+      </div>
+    {/if}
+
     <div class="field">
       <label for="derive-task">首句任务 (可选；留空则仅预填提示词等待确认)</label>
       <textarea
@@ -297,7 +321,8 @@
 
   .field input,
   .field select,
-  .field textarea {
+  .field textarea,
+  .context-input {
     width: 100%;
     box-sizing: border-box;
     padding: 8px 10px;
@@ -330,6 +355,25 @@
     background: var(--accent);
     color: #fff;
     font-weight: 600;
+  }
+
+  .context-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: var(--bg-sidebar);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 10px;
+  }
+
+  .checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text-primary);
+    cursor: pointer;
   }
 
   .error-box {
