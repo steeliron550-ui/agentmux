@@ -142,6 +142,27 @@ func (p *AGYProvider) discoverProfiles() []Profile {
 	return profiles
 }
 
+func (p *AGYProvider) MatchCommand(paneCmd string, panePID int) bool {
+	if agyCmdRe.MatchString(strings.TrimSpace(paneCmd)) {
+		return true
+	}
+	if panePID <= 0 {
+		return false
+	}
+	pids := collectDescendantPIDs(p.procRoot, panePID, procMaxDepth, procMaxVisitedPIDs)
+	for _, pid := range pids {
+		comm := readProcComm(p.procRoot, pid)
+		if agyCmdRe.MatchString(comm) {
+			return true
+		}
+		args := readProcCmdline(p.procRoot, pid)
+		if len(args) > 0 && agyCmdRe.MatchString(filepath.Base(args[0])) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *AGYProvider) profileByID(id string) *Profile {
 	for i := range p.profiles {
 		if p.profiles[i].ID == id {
