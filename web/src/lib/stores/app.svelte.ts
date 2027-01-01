@@ -1,7 +1,9 @@
 import {
+  buildEventsUrl,
   fetchPreferences,
   fetchTree,
   getJumpNext,
+  getStoredToken,
   postFocus,
 } from '../api';
 import type {
@@ -9,6 +11,7 @@ import type {
   Preferences,
   Profile,
   ProjectInfo,
+  SseSnapshotEvent,
   SseStateChangedEvent,
   TreeNode,
   TreeResponse,
@@ -290,6 +293,8 @@ export class AppStore {
   pendingFocusTarget = $state<string>('');
 
   readonly clientId = createClientId();
+  private eventSource: EventSource | null = null;
+  private sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private hasAutoSelectedInitial = false;
 
@@ -348,6 +353,11 @@ export class AppStore {
   applyThemeToDocument(): void {
     if (typeof document === 'undefined') return;
     document.documentElement.dataset.theme = this.preferences.theme || 'dark';
+  }
+
+  async bootstrap(): Promise<void> {
+    await Promise.all([this.loadPreferences(), this.refreshTree(false)]);
+    this.connectSSE();
   }
 
   async loadPreferences(): Promise<void> {
@@ -499,6 +509,102 @@ export class AppStore {
     } catch {
       this.showToast('当前没有待处理的会话');
     }
+  }
+
+  connectSSE(): void {
+    this.disconnectSSE();
+    const token = getStoredToken();
+    if (!token || typeof EventSource === 'undefined') return;
+
+    const es = new EventSource(buildEventsUrl(token));
+    this.eventSource = es;
+
+    es.onopen = () => {
+      this.sseConnected = true;
+    };
+
+    es.addEventListener('snapshot', (ev: MessageEvent) => {
+      this.sseConnected = true;
+      try {
+        const payload = JSON.parse(ev.data) as SseSnapshotEvent;
+        if (payload.tree) {
+          this.applyTreeSnapshot(payload.tree);
+        }
+      } catch {
+        // ignore malformed event
+      }
+    });
+
+    es.addEventListener('state_changed', (ev: MessageEvent) => {
+      try {
+        const payload = JSON.parse(ev.data) as SseStateChangedEvent;
+        const { tree, matched } = applyStateChangedToTree(this.tree, payload);
+        this.tree = tree;
+        if (!matched) {
+          void this.refreshTree(false);
+        }
+        this.maybeNotifyWeb(payload);
+      } catch {
+        // ignore malformed event
+      }
+    });
+
+    es.addEventListener('tree_updated', () => {
+      void this.refreshTree(false);
+    });
+
+    es.addEventListener('heartbeat', () => {
+      this.sseConnected = true;
+    });
+
+    es.onerror = () => {
+      this.sseConnected = false;
+      es.close();
+      if (this.eventSource === es) {
+        this.eventSource = null;
+        if (this.sseReconnectTimer) clearTimeout(this.sseReconnectTimer);
+        this.sseReconnectTimer = setTimeout(() => {
+          this.connectSSE();
+        }, 3000);
+      }
+    };
+  }
+
+  disconnectSSE(): void {
+    if (this.sseReconnectTimer) {
+      clearTimeout(this.sseReconnectTimer);
+      this.sseReconnectTimer = null;
+    }
+    if (this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = null;
+    }
+    this.sseConnected = false;
+  }
+
+  private maybeNotifyWeb(evt: SseStateChangedEvent): void {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    if ((window as unknown as Record<string, unknown>).__TAURI_INTERNALS__) return;
+    if (!document.hidden || !evt.should_notify) return;
+
+    if (evt.state === 'waiting_input' && !this.preferences.notify_on_waiting) return;
+    if (evt.state === 'done' && !this.preferences.notify_on_done) return;
+    if (evt.state !== 'waiting_input' && evt.state !== 'done') return;
+
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+
+    const label = evt.state === 'waiting_input' ? '等待输入/审批' : '本轮已完成';
+    const title = `AgentMux · ${evt.title || evt.tmux_session_id || '会话'} (${label})`;
+    const body = evt.detail || `${evt.project ? `[${evt.project}] ` : ''}${evt.profile_id || ''}`;
+    const notification = new Notification(title, {
+      body: body.trim() || undefined,
+      tag: evt.node_key || evt.tmux_session_id,
+    });
+    notification.onclick = () => {
+      window.focus();
+      void this.focusNodeByKey(evt.node_key || evt.tmux_session_id || '');
+      notification.close();
+    };
   }
 }
 
