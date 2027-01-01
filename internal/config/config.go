@@ -1,10 +1,14 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/BurntSushi/toml"
 )
 
 const DefaultConfigRelPath = ".config/agentmux/config.toml"
@@ -65,4 +69,110 @@ func ExpandPath(p string) string {
 		return filepath.Join(home, p[2:])
 	}
 	return p
+}
+
+// Load reads config from path (or default path if empty), applies environment overrides,
+// expands ~ paths, and resolves the AgentsView auth token.
+func Load(path string) (*Config, error) {
+	cfg := DefaultConfig()
+
+	if path == "" {
+		if envCfg := strings.TrimSpace(os.Getenv("AGENTMUX_CONFIG")); envCfg != "" {
+			path = envCfg
+		} else {
+			defPath, err := DefaultConfigPath()
+			if err != nil {
+				return nil, err
+			}
+			path = defPath
+		}
+	}
+	path = ExpandPath(path)
+	cfg.ConfigPath = path
+
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read config %s: %w", path, err)
+	}
+	if err == nil && len(bytes.TrimSpace(data)) > 0 {
+		if _, err := toml.Decode(string(data), &cfg); err != nil {
+			return nil, fmt.Errorf("parse config %s: %w", path, err)
+		}
+	}
+
+	applyEnvOverrides(&cfg)
+	expandConfigPaths(&cfg)
+
+	if cfg.AVAuthToken == "" && cfg.AgentsViewConfigPath != "" {
+		token, err := LoadAgentsViewToken(cfg.AgentsViewConfigPath)
+		if err == nil {
+			cfg.AVAuthToken = token
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("read agentsview config %s: %w", cfg.AgentsViewConfigPath, err)
+		}
+	}
+
+	return &cfg, nil
+}
+
+func applyEnvOverrides(cfg *Config) {
+	if v := os.Getenv("AGENTMUX_LISTEN_ADDR"); v != "" {
+		cfg.ListenAddr = v
+	}
+	if v := os.Getenv("AGENTMUX_AUTH_TOKEN"); v != "" {
+		cfg.AuthToken = v
+	}
+	if v := os.Getenv("AGENTMUX_DATA_DIR"); v != "" {
+		cfg.DataDir = v
+	}
+	if v := os.Getenv("AGENTMUX_AGENTSVIEW_URL"); v != "" {
+		cfg.AgentsViewURL = v
+	}
+	if v := os.Getenv("AGENTMUX_AGENTSVIEW_PUBLIC_URL"); v != "" {
+		cfg.AgentsViewPublicURL = v
+	}
+	if v := os.Getenv("AGENTMUX_AGENTSVIEW_CONFIG_PATH"); v != "" {
+		cfg.AgentsViewConfigPath = v
+	}
+	if v := os.Getenv("AGENTMUX_PROJECTS_TOML_PATH"); v != "" {
+		cfg.ProjectsTOMLPath = v
+	}
+	if v := os.Getenv("AGENTMUX_AGY_MAIN_DIR"); v != "" {
+		cfg.AGYMainDir = v
+	}
+	if v := os.Getenv("AGENTMUX_AGY_PROFILES_DIR"); v != "" {
+		cfg.AGYProfilesDir = v
+	}
+	if v := os.Getenv("AGENTMUX_TMUX_SOCKET"); v != "" {
+		cfg.TmuxSocket = v
+	}
+	if v := os.Getenv("AGENTMUX_AV_TOKEN"); v != "" {
+		cfg.AVAuthToken = v
+	}
+}
+
+func expandConfigPaths(cfg *Config) {
+	cfg.DataDir = ExpandPath(cfg.DataDir)
+	cfg.AgentsViewConfigPath = ExpandPath(cfg.AgentsViewConfigPath)
+	cfg.ProjectsTOMLPath = ExpandPath(cfg.ProjectsTOMLPath)
+	cfg.AGYMainDir = ExpandPath(cfg.AGYMainDir)
+	cfg.AGYProfilesDir = ExpandPath(cfg.AGYProfilesDir)
+	cfg.AgentsViewURL = strings.TrimRight(cfg.AgentsViewURL, "/")
+	cfg.AgentsViewPublicURL = strings.TrimRight(cfg.AgentsViewPublicURL, "/")
+}
+
+// LoadAgentsViewToken reads auth_token from an AgentsView config.toml file.
+func LoadAgentsViewToken(path string) (string, error) {
+	path = ExpandPath(path)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	var parsed struct {
+		AuthToken string `toml:"auth_token"`
+	}
+	if _, err := toml.Decode(string(data), &parsed); err != nil {
+		return "", fmt.Errorf("decode agentsview config: %w", err)
+	}
+	return strings.TrimSpace(parsed.AuthToken), nil
 }
