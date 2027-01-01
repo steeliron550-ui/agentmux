@@ -172,6 +172,54 @@ func GenerateToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
+// EnsureAuthToken generates and persists a random auth_token with 0600 permissions
+// if cfg.AuthToken is currently empty.
+func (c *Config) EnsureAuthToken() (bool, error) {
+	if strings.TrimSpace(c.AuthToken) != "" {
+		return false, nil
+	}
+	tok, err := GenerateToken()
+	if err != nil {
+		return false, err
+	}
+	c.AuthToken = tok
+	if c.ConfigPath != "" {
+		if err := Save(c.ConfigPath, c); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// Save writes cfg as TOML with 0700 parent dir and 0600 file permissions.
+func Save(path string, cfg *Config) error {
+	path = ExpandPath(path)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create config dir %s: %w", dir, err)
+	}
+
+	var buf bytes.Buffer
+	enc := toml.NewEncoder(&buf)
+	if err := enc.Encode(cfg); err != nil {
+		return fmt.Errorf("encode config: %w", err)
+	}
+
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {
+		return fmt.Errorf("write config temp %s: %w", tmp, err)
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("chmod config temp %s: %w", tmp, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("rename config %s: %w", path, err)
+	}
+	return nil
+}
+
 // LoadAgentsViewToken reads auth_token from an AgentsView config.toml file.
 func LoadAgentsViewToken(path string) (string, error) {
 	path = ExpandPath(path)
