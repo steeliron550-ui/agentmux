@@ -21,20 +21,20 @@ type Store struct {
 }
 
 type PendingContinuation struct {
-	ID                int64  `json:"id"`
-	TmuxSessionID     string `json:"tmux_session_id"`
-	TmuxSessionName   string `json:"tmux_session_name"`
-	TmuxCreatedAt     int64  `json:"tmux_created_at"`
-	AgentType         string `json:"agent_type"`
-	ProfileID         string `json:"profile_id"`
-	ChildCID          string `json:"child_cid"`
-	ChildAVSessionID  string `json:"child_av_session_id"`
-	ParentAVSessionID string `json:"parent_av_session_id"`
-	Status            string `json:"status"` // "pending" | "synced" | "failed"
-	ErrorMessage      string `json:"error_message"`
-	CreatedAt         string `json:"created_at"`
-	UpdatedAt         string `json:"updated_at"`
-	SyncedAt          string `json:"synced_at,omitempty"`
+	ID                 int64  `json:"id"`
+	TmuxSessionID      string `json:"tmux_session_id"`
+	TmuxSessionName    string `json:"tmux_session_name"`
+	TmuxCreatedAt      int64  `json:"tmux_created_at"`
+	AgentType          string `json:"agent_type"`
+	ProfileID          string `json:"profile_id"`
+	ChildCID           string `json:"child_cid"`
+	ChildAVSessionID   string `json:"child_av_session_id"`
+	ParentAVSessionID  string `json:"parent_av_session_id"`
+	Status             string `json:"status"` // "pending" | "synced" | "failed"
+	ErrorMessage       string `json:"error_message"`
+	CreatedAt          string `json:"created_at"`
+	UpdatedAt          string `json:"updated_at"`
+	SyncedAt           string `json:"synced_at,omitempty"`
 }
 
 type HiddenSession struct {
@@ -467,6 +467,95 @@ func (s *Store) ListRuntimeStates(ctx context.Context) ([]RuntimeState, error) {
 func (s *Store) DeleteRuntimeState(ctx context.Context, sessionKey string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM runtime_states WHERE session_key = ?`, sessionKey)
 	return err
+}
+
+// --- preferences CRUD ---
+
+func (s *Store) GetPreferences(ctx context.Context) (Preferences, error) {
+	prefs := DefaultPreferences()
+	rows, err := s.db.QueryContext(ctx, `SELECT key, value_json FROM preferences`)
+	if err != nil {
+		return prefs, fmt.Errorf("query preferences: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var key, rawVal string
+		if err := rows.Scan(&key, &rawVal); err != nil {
+			return prefs, fmt.Errorf("scan preference: %w", err)
+		}
+		applyPreferenceKV(&prefs, key, []byte(rawVal))
+	}
+	return prefs, rows.Err()
+}
+
+func (s *Store) UpdatePreferences(ctx context.Context, patch map[string]any) (Preferences, error) {
+	if len(patch) == 0 {
+		return s.GetPreferences(ctx)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Preferences{}, fmt.Errorf("begin preferences tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	current, err := s.getPreferencesWithQuerier(ctx, tx)
+	if err != nil {
+		return Preferences{}, err
+	}
+
+	for key, val := range patch {
+		if !isAllowedPreferenceKey(key) {
+			return Preferences{}, fmt.Errorf("unknown preference key %q", key)
+		}
+		b, err := json.Marshal(val)
+		if err != nil {
+			return Preferences{}, fmt.Errorf("marshal preference %q: %w", key, err)
+		}
+		if err := applyPreferenceKV(&current, key, b); err != nil {
+			return Preferences{}, err
+		}
+		normBytes, err := marshalNormalizedPreference(&current, key)
+		if err != nil {
+			return Preferences{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO preferences (key, value_json, updated_at)
+VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+ON CONFLICT(key) DO UPDATE SET
+    value_json = excluded.value_json,
+    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');`, key, string(normBytes)); err != nil {
+			return Preferences{}, fmt.Errorf("save preference %q: %w", key, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Preferences{}, fmt.Errorf("commit preferences: %w", err)
+	}
+	return current, nil
+}
+
+type rowQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func (s *Store) getPreferencesWithQuerier(ctx context.Context, q rowQuerier) (Preferences, error) {
+	prefs := DefaultPreferences()
+	rows, err := q.QueryContext(ctx, `SELECT key, value_json FROM preferences`)
+	if err != nil {
+		return prefs, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var key, rawVal string
+		if err := rows.Scan(&key, &rawVal); err != nil {
+			return prefs, err
+		}
+		_ = applyPreferenceKV(&prefs, key, []byte(rawVal))
+	}
+	return prefs, rows.Err()
 }
 
 func isAllowedPreferenceKey(k string) bool {
