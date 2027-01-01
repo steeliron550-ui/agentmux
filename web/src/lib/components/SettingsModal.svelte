@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { clearStoredToken, getStoredToken, setStoredToken } from '../api';
   import { appStore } from '../stores/app.svelte';
   import type { Preferences } from '../types';
 
   let form = $state<Preferences>({ ...appStore.preferences });
+  let localToken = $state(getStoredToken());
   let notifPermission = $state<NotificationPermission>(
     typeof Notification !== 'undefined' ? Notification.permission : 'default',
   );
@@ -24,6 +26,10 @@
     errorText = '';
     try {
       await appStore.savePreferences(form);
+      if (localToken.trim() && localToken.trim() !== getStoredToken()) {
+        setStoredToken(localToken.trim());
+        appStore.connectSSE();
+      }
       appStore.settingsModalOpen = false;
       appStore.showToast('设置已保存');
     } catch (err) {
@@ -31,6 +37,12 @@
     } finally {
       saving = false;
     }
+  }
+
+  function handleLogout(): void {
+    clearStoredToken();
+    appStore.disconnectSSE();
+    window.location.reload();
   }
 </script>
 
@@ -135,6 +147,14 @@
           授权桌面通知
         </button>
       {/if}
+    </div>
+
+    <div class="field">
+      <label for="local-token">本地 Access Token</label>
+      <div class="token-row">
+        <input id="local-token" type="password" bind:value={localToken} />
+        <button type="button" class="btn danger" onclick={handleLogout}>退出登录</button>
+      </div>
     </div>
 
     {#if errorText}
@@ -264,6 +284,11 @@
     color: var(--text-secondary);
   }
 
+  .token-row {
+    display: flex;
+    gap: 8px;
+  }
+
   .error-box {
     font-size: 12px;
     color: #ff7b72;
@@ -300,5 +325,10 @@
     border-color: var(--accent);
     color: #fff;
     font-weight: 600;
+  }
+
+  .btn.danger {
+    color: #f87171;
+    border-color: rgba(248, 113, 113, 0.35);
   }
 </style>

@@ -140,6 +140,16 @@
         销毁
       </button>
     {/if}
+
+    <button
+      type="button"
+      class="tool-btn"
+      onclick={() => (appStore.settingsModalOpen = true)}
+      title="驾驶舱设置"
+      aria-label="设置"
+    >
+      ⚙
+    </button>
   </div>
 </header>
 
