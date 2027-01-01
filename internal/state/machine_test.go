@@ -3,11 +3,36 @@ package state
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/steeliron550-ui/agentmux/internal/provider"
 	"github.com/steeliron550-ui/agentmux/internal/store"
+	"github.com/steeliron550-ui/agentmux/internal/tmux"
 )
+
+type fakeTmux struct {
+	captures map[string]string
+	calls    int
+}
+
+func (f *fakeTmux) ListSessions(context.Context) ([]tmux.Session, error) { return nil, nil }
+func (f *fakeTmux) ListPanes(context.Context) ([]tmux.Pane, error)       { return nil, nil }
+func (f *fakeTmux) NewSession(context.Context, tmux.NewSessionOpts) (tmux.Session, error) {
+	return tmux.Session{}, nil
+}
+func (f *fakeTmux) RenameSession(context.Context, string, string) error        { return nil }
+func (f *fakeTmux) KillSession(context.Context, string) error                  { return nil }
+func (f *fakeTmux) SendKeysLiteral(context.Context, string, string) error      { return nil }
+func (f *fakeTmux) SendKeys(context.Context, string, ...string) error          { return nil }
+func (f *fakeTmux) SetOption(context.Context, string, string, string) error    { return nil }
+func (f *fakeTmux) Bin() string                                                { return "tmux" }
+func (f *fakeTmux) Socket() string                                             { return "" }
+func (f *fakeTmux) CapturePane(_ context.Context, paneID string, _ int) (string, error) {
+	f.calls++
+	return f.captures[paneID], nil
+}
 
 func TestAliasUpgradePreservesStateAndFocus(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
@@ -161,5 +186,67 @@ func TestHookFlowFocusClearsDoneNotWaitingAndJumpPriority(t *testing.T) {
 	}
 	if !sawWaiting || !sawDone {
 		t.Errorf("missing SSE events: sawWaiting=%v sawDone=%v", sawWaiting, sawDone)
+	}
+}
+
+func TestLayer2AndLayer3PollerDetection(t *testing.T) {
+	now := time.Unix(1700000000, 0).UTC()
+	m := NewMachine(nil)
+	m.SetNowFunc(func() time.Time { return now })
+
+	ft := &fakeTmux{
+		captures: map[string]string{
+			"%1": "Running command...\nAllow once? [y/n]",
+			"%2": "Streaming output line 1",
+		},
+	}
+
+	ctx := context.Background()
+	live := []LiveSessionInfo{
+		{
+			NodeKey:       "tmux:$10:100",
+			TmuxSessionID: "$10",
+			TmuxCreatedAt: 100,
+			AgentPaneID:   "%1",
+			ActivityAt:    1000,
+			AgentType:     "agy",
+		},
+		{
+			NodeKey:       "tmux:$20:100",
+			TmuxSessionID: "$20",
+			TmuxCreatedAt: 100,
+			AgentPaneID:   "%2",
+			ActivityAt:    1000,
+			AgentType:     "claude",
+		},
+	}
+	m.SyncLiveSessions(live)
+
+	// Layer 2: window_bell_flag on idle AGY -> waiting_input
+	liveBell := append([]LiveSessionInfo(nil), live...)
+	liveBell[0].BellFlag = true
+	m.PollTick(ctx, ft, liveBell)
+	if got := m.GetNodeState("tmux:$10:100", "$10", "", "agy"); got.State != StateWaitingInput {
+		t.Fatalf("expected waiting_input on bell flag, got %+v", got)
+	}
+
+	// Reset $10 to working, advance clock 9s -> 8s silence + approval prompt -> waiting_input
+	m.HandlePTYInput("$10", []byte("\r"))
+	now = now.Add(9 * time.Second)
+	m.PollTick(ctx, ft, live)
+	if got := m.GetNodeState("tmux:$10:100", "$10", "", "agy"); got.State != StateWaitingInput || !strings.Contains(got.Detail, "[y/n]") {
+		t.Fatalf("expected waiting_input from approval prompt silence, got %+v", got)
+	}
+
+	// Layer 3: PTY stdout burst on non-hooked claude -> working -> 5s quiet -> done
+	m.HandlePTYOutput("$20", []byte(strings.Repeat("a", 40)))
+	if got := m.GetNodeState("tmux:$20:100", "$20", "", "claude"); got.State != StateWorking {
+		t.Fatalf("expected claude -> working on stdout burst, got %+v", got)
+	}
+
+	now = now.Add(6 * time.Second)
+	m.PollTick(ctx, ft, live)
+	if got := m.GetNodeState("tmux:$20:100", "$20", "", "claude"); got.State != StateDone || !got.UnreadDone {
+		t.Fatalf("expected claude -> done after 5s quiet, got %+v", got)
 	}
 }
