@@ -1,9 +1,12 @@
 package agentsview
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -120,4 +123,55 @@ func (c *HTTPClient) InvalidateCache() {
 	defer c.mu.Unlock()
 	c.sessionsCache = make(map[string]cachedSession)
 	c.continuationsCache = nil
+}
+
+func (c *HTTPClient) doRequest(ctx context.Context, method, reqURL string, body any) ([]byte, int, error) {
+	var bodyReader io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, 0, fmt.Errorf("marshal request body: %w", err)
+		}
+		bodyReader = bytes.NewReader(b)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, reqURL, bodyReader)
+	if err != nil {
+		return nil, 0, fmt.Errorf("create request: %w", err)
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("agentsview %s %s: %w", method, reqURL, err)
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return nil, resp.StatusCode, fmt.Errorf("read response: %w", err)
+	}
+	return respBytes, resp.StatusCode, nil
+}
+
+func parseAPIError(status int, body []byte) error {
+	var parsed struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	msg := strings.TrimSpace(string(body))
+	if json.Unmarshal(body, &parsed) == nil {
+		if parsed.Error != "" {
+			msg = parsed.Error
+		} else if parsed.Message != "" {
+			msg = parsed.Message
+		}
+	}
+	return &APIError{StatusCode: status, Message: msg}
 }
