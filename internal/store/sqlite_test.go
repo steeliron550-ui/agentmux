@@ -108,3 +108,55 @@ func TestPendingContinuationsCRUD(t *testing.T) {
 		t.Fatalf("unexpected failed rows: %+v", failed)
 	}
 }
+
+func TestHiddenSessionsKeyedAndGC(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if err := st.HideSession(ctx, HiddenSession{
+		TmuxSessionID:   "$10",
+		TmuxCreatedAt:   1000,
+		TmuxSessionName: "proj-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.HideSession(ctx, HiddenSession{
+		TmuxSessionID:   "$11",
+		TmuxCreatedAt:   2000,
+		TmuxSessionName: "proj-2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Only $11 at created_at=2000 is still alive; $10 was recycled or closed
+	deleted, err := st.GCStaleHiddenSessions(ctx, []TmuxIdentity{
+		{TmuxSessionID: "$10", TmuxCreatedAt: 9999}, // different created_at -> stale!
+		{TmuxSessionID: "$11", TmuxCreatedAt: 2000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 1 {
+		t.Errorf("deleted = %d, want 1", deleted)
+	}
+
+	hidden, err := st.ListHiddenSessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hidden) != 1 || hidden[0].TmuxSessionID != "$11" {
+		t.Fatalf("unexpected hidden sessions after GC: %+v", hidden)
+	}
+
+	if err := st.UnhideSession(ctx, "$11"); err != nil {
+		t.Fatal(err)
+	}
+	hidden, _ = st.ListHiddenSessions(ctx)
+	if len(hidden) != 0 {
+		t.Fatalf("expected empty hidden sessions after unhide, got %+v", hidden)
+	}
+}
