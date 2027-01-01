@@ -1,4 +1,9 @@
-import { fetchPreferences } from '../api';
+import {
+  fetchPreferences,
+  fetchTree,
+  getJumpNext,
+  postFocus,
+} from '../api';
 import type {
   AgentTypeFilter,
   Preferences,
@@ -246,6 +251,7 @@ export class AppStore {
 
   readonly clientId = createClientId();
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private hasAutoSelectedInitial = false;
 
   filteredRoots = $derived.by(() =>
     filterTreeNodes(this.tree.roots, this.typeFilter, this.projectFilter),
@@ -324,6 +330,134 @@ export class AppStore {
       this.applyThemeToDocument();
     } catch (err) {
       this.actionError = err instanceof Error ? err.message : '加载设置失败';
+    }
+  }
+
+  async refreshTree(forceRefresh = false): Promise<void> {
+    this.loadingTree = true;
+    try {
+      const nextTree = await fetchTree(forceRefresh);
+      this.applyTreeSnapshot(nextTree);
+      this.actionError = '';
+    } catch (err) {
+      this.actionError = err instanceof Error ? err.message : '加载会话树失败';
+    } finally {
+      this.loadingTree = false;
+    }
+  }
+
+  private applyTreeSnapshot(nextTree: TreeResponse): void {
+    this.tree = nextTree;
+
+    if (this.pendingFocusTarget) {
+      const target = this.pendingFocusTarget;
+      const found = findNodeInTree(
+        nextTree.roots,
+        (n) => n.node_key === target || n.tmux_session_id === target || n.av_session_id === target,
+      );
+      if (found) {
+        this.pendingFocusTarget = '';
+        void this.selectNode(found);
+        return;
+      }
+    }
+
+    const resolved = resolveSelectedNode(
+      nextTree,
+      this.selectedTmuxSessionID,
+      this.selectedNodeKey,
+    );
+    if (resolved) {
+      // Transparently update node_key (e.g. tmux:... -> av:...) without disturbing tmuxSessionID
+      this.selectedNodeKey = resolved.node_key;
+      if (resolved.kind === 'live' && resolved.tmux_session_id) {
+        this.selectedTmuxSessionID = resolved.tmux_session_id;
+      }
+      this.hasAutoSelectedInitial = true;
+      return;
+    }
+
+    // Selected node disappeared (e.g. killed/collapsed)
+    if (this.selectedNodeKey || this.selectedTmuxSessionID) {
+      this.selectedNodeKey = '';
+      this.selectedTmuxSessionID = '';
+    }
+
+    if (!this.hasAutoSelectedInitial) {
+      const firstLive = findNodeInTree(nextTree.roots, (n) => n.kind === 'live');
+      if (firstLive) {
+        this.hasAutoSelectedInitial = true;
+        void this.selectNode(firstLive);
+      }
+    }
+  }
+
+  async selectNode(node: TreeNode): Promise<void> {
+    this.selectedNodeKey = node.node_key;
+    this.selectedTmuxSessionID = node.kind === 'live' ? (node.tmux_session_id ?? '') : '';
+    this.hasAutoSelectedInitial = true;
+
+    if (node.kind === 'live') {
+      const wasDone = node.state === 'done' || node.unread_done;
+      if (wasDone) {
+        this.tree = clearDoneOnNodeInTree(
+          this.tree,
+          node.node_key,
+          node.tmux_session_id ?? '',
+        );
+      }
+      try {
+        const res = await postFocus({
+          client_id: this.clientId,
+          node_key: node.node_key,
+          tmux_session_id: node.tmux_session_id,
+        });
+        if (typeof res?.unread_count === 'number') {
+          this.tree = { ...this.tree, unread_count: res.unread_count };
+        }
+      } catch {
+        // non-fatal if focus report transiently fails
+      }
+    }
+  }
+
+  async focusNodeByKey(targetKey: string): Promise<void> {
+    if (!targetKey) return;
+    const found = findNodeInTree(
+      this.tree.roots,
+      (n) =>
+        n.node_key === targetKey ||
+        n.tmux_session_id === targetKey ||
+        n.av_session_id === targetKey,
+    );
+    if (found) {
+      await this.selectNode(found);
+      return;
+    }
+    this.pendingFocusTarget = targetKey;
+    await this.refreshTree(true);
+  }
+
+  async jumpToNextUrgent(): Promise<void> {
+    const localTarget = pickNextUrgentNode(
+      this.tree.roots,
+      this.selectedNodeKey,
+      this.selectedTmuxSessionID,
+    );
+    if (localTarget) {
+      await this.selectNode(localTarget);
+      return;
+    }
+
+    try {
+      const remote = await getJumpNext();
+      if (remote?.node_key || remote?.tmux_session_id) {
+        await this.focusNodeByKey(remote.node_key || remote.tmux_session_id || '');
+      } else {
+        this.showToast('当前没有待处理的会话');
+      }
+    } catch {
+      this.showToast('当前没有待处理的会话');
     }
   }
 }
