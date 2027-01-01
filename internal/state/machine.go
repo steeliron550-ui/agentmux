@@ -1,6 +1,8 @@
 package state
 
 import (
+	"context"
+	"sort"
 	"sync"
 	"time"
 
@@ -157,6 +159,9 @@ func NewMachine(st *store.Store) *Machine {
 		persistCh:    make(chan store.RuntimeState, 512),
 		subscribers:  make(map[uint64]chan SSEEvent),
 	}
+	if st != nil {
+		m.loadInitialStates(context.Background())
+	}
 	return m
 }
 
@@ -173,4 +178,64 @@ func (m *Machine) now() time.Time {
 		return m.nowFn().UTC()
 	}
 	return time.Now().UTC()
+}
+
+func (m *Machine) loadInitialStates(ctx context.Context) {
+	rows, err := m.store.ListRuntimeStates(ctx)
+	if err != nil {
+		return
+	}
+	for _, row := range rows {
+		ts, err := time.Parse(time.RFC3339Nano, row.UpdatedAt)
+		if err != nil {
+			ts = m.now()
+		}
+		rec := &sessionRecord{
+			nodeKey:       row.SessionKey,
+			tmuxSessionID: row.TmuxSessionID,
+			avSessionID:   row.AVSessionID,
+			agentType:     row.AgentType,
+			profileID:     row.ProfileID,
+			state:         row.State,
+			detail:        row.Detail,
+			unreadDone:    row.UnreadDone,
+			updatedAt:     ts,
+			lastOutputAt:  ts,
+		}
+		m.records = append(m.records, rec)
+		if rec.tmuxSessionID != "" {
+			m.byTmux[rec.tmuxSessionID] = rec
+		}
+		if rec.avSessionID != "" {
+			m.byAV[rec.avSessionID] = rec
+		}
+		if rec.tmuxSessionID != "" && rec.avSessionID != "" {
+			m.avToTmux[rec.avSessionID] = rec.tmuxSessionID
+			m.tmuxToAV[rec.tmuxSessionID] = rec.avSessionID
+		}
+	}
+}
+
+func (r *sessionRecord) toSessionState() SessionState {
+	return SessionState{
+		NodeKey:       r.nodeKey,
+		TmuxSessionID: r.tmuxSessionID,
+		AVSessionID:   r.avSessionID,
+		AgentType:     r.agentType,
+		ProfileID:     r.profileID,
+		State:         r.state,
+		Detail:        r.detail,
+		UnreadDone:    r.unreadDone,
+		UpdatedAt:     r.updatedAt.UTC().Format(time.RFC3339Nano),
+	}
+}
+
+// Ensure deterministic order helper for external callers if needed.
+func SortedStateKeys(states map[string]SessionState) []string {
+	keys := make([]string, 0, len(states))
+	for k := range states {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
