@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import AuthGate from './lib/components/AuthGate.svelte';
   import DeriveModal from './lib/components/DeriveModal.svelte';
+  import TopStatusBar from './lib/components/TopStatusBar.svelte';
   import { appStore } from './lib/stores/app.svelte';
   import type { TreeNode } from './lib/types';
   import { isJumpUrgentShortcut } from './lib/utils/terminalKeys';
@@ -42,6 +43,8 @@
 <AuthGate>
   <div class="cockpit-shell">
     <main class="main-pane">
+      <TopStatusBar onRequestKill={(node) => (killConfirmNode = node)} />
+
       {#if appStore.actionError}
         <div class="error-strip">
           <span>{appStore.actionError}</span>
