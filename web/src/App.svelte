@@ -2,12 +2,29 @@
   import { onDestroy, onMount } from 'svelte';
   import AuthGate from './lib/components/AuthGate.svelte';
   import { appStore } from './lib/stores/app.svelte';
+  import type { TreeNode } from './lib/types';
   import { isJumpUrgentShortcut } from './lib/utils/terminalKeys';
+
+  let killConfirmNode = $state<TreeNode | null>(null);
+  let killing = $state(false);
 
   function handleGlobalKeyDown(ev: KeyboardEvent): void {
     if (isJumpUrgentShortcut(ev)) {
       ev.preventDefault();
       void appStore.jumpToNextUrgent();
+    }
+  }
+
+  async function confirmKill(): Promise<void> {
+    if (!killConfirmNode) return;
+    killing = true;
+    try {
+      await appStore.killNode(killConfirmNode);
+      killConfirmNode = null;
+    } catch (err) {
+      appStore.showToast(err instanceof Error ? err.message : '销毁终端失败');
+    } finally {
+      killing = false;
     }
   }
 
@@ -84,6 +101,13 @@
                 >
                   收起会话
                 </button>
+                <button
+                  type="button"
+                  class="btn danger"
+                  onclick={() => (killConfirmNode = activeNode)}
+                >
+                  销毁终端
+                </button>
               {:else if activeNode.kind === 'ghost' && activeNode.av_session_id && activeNode.raw_cid}
                 <button
                   type="button"
@@ -121,6 +145,48 @@
       {/if}
     </main>
   </div>
+
+  {#if killConfirmNode}
+    <div
+      class="modal-backdrop"
+      onclick={() => (killConfirmNode = null)}
+      role="presentation"
+    >
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <div
+        class="confirm-card"
+        onclick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        tabindex="-1"
+      >
+        <h3>确认销毁终端？</h3>
+        <p>
+          将执行 <code>tmux kill-session</code> 结束
+          <strong>{killConfirmNode.title || killConfirmNode.tmux_session_name}</strong>
+          ({killConfirmNode.tmux_session_id})。历史会话记录仍会保留在 AgentsView 中。
+        </p>
+        <div class="confirm-actions">
+          <button
+            type="button"
+            class="btn"
+            onclick={() => (killConfirmNode = null)}
+            disabled={killing}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="btn danger"
+            onclick={confirmKill}
+            disabled={killing}
+          >
+            {killing ? '销毁中...' : '确认销毁'}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   {#if appStore.toastMessage}
     <div class="toast-pill" role="status">{appStore.toastMessage}</div>
@@ -286,6 +352,55 @@
     padding: 7px 14px;
     font-size: 13px;
     cursor: pointer;
+  }
+
+  .btn.danger {
+    background: #da3633;
+    border-color: #da3633;
+    color: #fff;
+    font-weight: 600;
+  }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 250;
+    background: rgba(9, 13, 20, 0.72);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+
+  .confirm-card {
+    width: 100%;
+    max-width: 420px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .confirm-card h3 {
+    margin: 0;
+    font-size: 16px;
+  }
+
+  .confirm-card p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+  }
+
+  .confirm-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 4px;
   }
 
   .toast-pill {
