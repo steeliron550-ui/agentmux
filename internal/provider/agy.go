@@ -1,13 +1,19 @@
 package provider
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 var AGYColors = []string{
@@ -190,4 +196,79 @@ func (p *AGYProvider) resolveAppDataDir(val string) string {
 	// Relative --app_data_dir in agy is relative to ~/.gemini/ (parent of mainDir)
 	base := filepath.Dir(p.mainDir)
 	return filepath.Clean(filepath.Join(base, val))
+}
+
+// ResolveAGYTitle resolves a conversation title from:
+// 1. <profileDir>/annotations/<cid>.pbtxt
+// 2. <profileDir>/conversation_summaries.db (opened read-only WITHOUT immutable=1)
+func ResolveAGYTitle(profileDir, cid string) string {
+	if profileDir == "" || cid == "" {
+		return ""
+	}
+	pbtxtPath := filepath.Join(profileDir, "annotations", cid+".pbtxt")
+	if data, err := os.ReadFile(pbtxtPath); err == nil {
+		if m := pbtxtTitleRe.FindSubmatch(data); len(m) == 2 {
+			if title := unescapePbtxtString(string(m[1])); title != "" {
+				return title
+			}
+		}
+	}
+
+	dbPath := filepath.Join(profileDir, "conversation_summaries.db")
+	if _, err := os.Stat(dbPath); err == nil {
+		absPath, absErr := filepath.Abs(dbPath)
+		if absErr == nil {
+			dbPath = absPath
+		}
+		u := url.URL{Scheme: "file", Path: dbPath}
+		dsn := u.String() + "?mode=ro&_pragma=busy_timeout(2000)"
+		db, err := sql.Open("sqlite", dsn)
+		if err == nil {
+			defer db.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			var title, preview string
+			err := db.QueryRowContext(ctx,
+				`SELECT title, preview FROM conversation_summaries WHERE conversation_id = ? LIMIT 1`,
+				cid,
+			).Scan(&title, &preview)
+			if err == nil {
+				if strings.TrimSpace(title) != "" {
+					return strings.TrimSpace(title)
+				}
+				if strings.TrimSpace(preview) != "" {
+					return strings.TrimSpace(preview)
+				}
+			}
+		}
+	}
+
+	return ""
+}
+
+func unescapePbtxtString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			switch s[i] {
+			case 'n':
+				b.WriteByte('\n')
+			case 't':
+				b.WriteByte('\t')
+			case 'r':
+				b.WriteByte('\r')
+			case '"':
+				b.WriteByte('"')
+			case '\\':
+				b.WriteByte('\\')
+			default:
+				b.WriteByte(s[i])
+			}
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return strings.TrimSpace(b.String())
 }
