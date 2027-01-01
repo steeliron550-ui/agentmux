@@ -468,6 +468,48 @@ func (b *Builder) Build(ctx context.Context, refresh bool) (*BuildResult, error)
 		}
 	}
 
+	// Ensure all active live nodes and their reachable skeleton ancestors exist
+	var ensureAncestorChain func(avID string, depth int, visited map[string]bool) string
+	ensureAncestorChain = func(avID string, depth int, visited map[string]bool) string {
+		if avID == "" || depth >= 64 || visited[avID] {
+			return ""
+		}
+		// Must exist in either live, hidden, or fetched AV metadata
+		_, isLive := primaryByAV[avID]
+		_, isCollapsed := hiddenByAV[avID]
+		_, isFetched := avSessions[avID]
+		if !isLive && !isCollapsed && !isFetched {
+			return ""
+		}
+
+		visited[avID] = true
+		key := "av:" + avID
+		if _, exists := nodeByKey[key]; !exists {
+			if liveIt, ok := primaryByAV[avID]; ok {
+				nodeByKey[key] = buildLiveNode(liveIt)
+			} else {
+				nodeByKey[key] = buildGhostNode(avID)
+			}
+		}
+
+		// Determine parent AV ID
+		var pAV string
+		if liveIt, ok := primaryByAV[avID]; ok {
+			if pending, ok := pendingByTmux[liveIt.tmuxSess.ID]; ok && pending.ParentAVSessionID != "" {
+				pAV = pending.ParentAVSessionID
+			}
+		}
+		if pAV == "" {
+			pAV = resolveAVParentID(avID)
+		}
+		if pAV != "" && pAV != avID {
+			if parentKey := ensureAncestorChain(pAV, depth+1, visited); parentKey != "" {
+				parentEdge[key] = parentKey
+			}
+		}
+		return key
+	}
+
 	for _, it := range activeLive {
 		node := buildLiveNode(it)
 		nodeByKey[it.nodeKey] = node
@@ -478,22 +520,19 @@ func (b *Builder) Build(ctx context.Context, refresh bool) (*BuildResult, error)
 		} else if it.detected != nil && it.detected.AVSessionID != "" {
 			parentAV = resolveAVParentID(it.detected.AVSessionID)
 		}
-		if parentAV != "" {
-			parentKey := "av:" + parentAV
-			if _, exists := nodeByKey[parentKey]; !exists {
-				_, isLive := primaryByAV[parentAV]
-				_, isCollapsed := hiddenByAV[parentAV]
-				_, isFetched := avSessions[parentAV]
-				if !isLive && (isCollapsed || isFetched) {
-					nodeByKey[parentKey] = buildGhostNode(parentAV)
-				}
+
+		if it.nodeKey == "av:"+func() string {
+			if it.detected != nil {
+				return it.detected.AVSessionID
 			}
-			if parentKey != it.nodeKey {
-				if _, ok := nodeByKey[parentKey]; ok {
-					parentEdge[it.nodeKey] = parentKey
-				} else if _, isLive := primaryByAV[parentAV]; isLive {
-					parentEdge[it.nodeKey] = parentKey
-				}
+			return ""
+		}() {
+			// Primary live node with AV ID: walk full chain
+			ensureAncestorChain(it.detected.AVSessionID, 0, make(map[string]bool))
+		} else if parentAV != "" {
+			// Duplicate AV session or pending continuation without cid yet: attach under parentAV
+			if parentKey := ensureAncestorChain(parentAV, 0, make(map[string]bool)); parentKey != "" && parentKey != it.nodeKey {
+				parentEdge[it.nodeKey] = parentKey
 			}
 		}
 	}
