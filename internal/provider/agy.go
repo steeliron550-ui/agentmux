@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
@@ -293,6 +294,29 @@ func readProcChildren(procRoot string, pid int) []int {
 			if cpid, err := strconv.Atoi(tok); err == nil && cpid > 0 {
 				out = append(out, cpid)
 			}
+		}
+	}
+	return out
+}
+
+func readProcComm(procRoot string, pid int) string {
+	data, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "comm"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func readProcCmdline(procRoot string, pid int) []string {
+	data, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cmdline"))
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	parts := bytes.Split(bytes.TrimRight(data, "\x00"), []byte{0})
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if len(p) > 0 {
+			out = append(out, string(p))
 		}
 	}
 	return out
