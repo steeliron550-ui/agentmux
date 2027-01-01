@@ -114,6 +114,7 @@ func (s *ContinuationSyncer) SyncOnce(ctx context.Context) error {
 		}
 	}
 
+	now := s.nowFn().UTC()
 	changed := false
 	reason := ""
 
@@ -145,6 +146,42 @@ func (s *ContinuationSyncer) SyncOnce(ctx context.Context) error {
 						reason = "pending_cid_detected"
 					}
 					break
+				}
+			}
+		}
+
+		if row.ChildAVSessionID == "" || s.av == nil {
+			continue
+		}
+
+		err := s.av.PutContinuation(ctx, row.ChildAVSessionID, row.ParentAVSessionID)
+		switch {
+		case err == nil:
+			if markErr := s.store.MarkPendingContinuationSynced(ctx, row.ID); markErr == nil {
+				changed = true
+				reason = "continuation_synced"
+			}
+		case agentsview.IsBadRequest(err):
+			if markErr := s.store.MarkPendingContinuationFailed(ctx, row.ID, err.Error()); markErr == nil {
+				changed = true
+				reason = "continuation_failed"
+			}
+		case agentsview.IsNotFound(err):
+			if createdAt, parseErr := time.Parse(time.RFC3339Nano, row.CreatedAt); parseErr == nil {
+				if now.Sub(createdAt) > s.timeout {
+					if markErr := s.store.MarkPendingContinuationFailed(ctx, row.ID, "timed out waiting for agentsview ingestion (404)"); markErr == nil {
+						changed = true
+						reason = "continuation_timeout"
+					}
+				}
+			}
+		default:
+			if createdAt, parseErr := time.Parse(time.RFC3339Nano, row.CreatedAt); parseErr == nil {
+				if now.Sub(createdAt) > s.timeout {
+					if markErr := s.store.MarkPendingContinuationFailed(ctx, row.ID, err.Error()); markErr == nil {
+						changed = true
+						reason = "continuation_failed"
+					}
 				}
 			}
 		}
