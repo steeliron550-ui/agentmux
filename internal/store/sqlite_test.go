@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 )
@@ -27,5 +28,83 @@ func TestStoreMigrationsAndPragmas(t *testing.T) {
 	}
 	if bt != 5000 {
 		t.Errorf("busy_timeout = %d, want 5000", bt)
+	}
+}
+
+func TestPendingContinuationsCRUD(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	id, err := st.UpsertPendingContinuation(ctx, PendingContinuation{
+		TmuxSessionID:     "$117",
+		TmuxSessionName:   "autodl-tmp-11",
+		TmuxCreatedAt:     1796960006,
+		AgentType:         "agy",
+		ProfileID:         "agy2",
+		ParentAVSessionID: "antigravity-cli:parent-uuid",
+	})
+	if err != nil {
+		t.Fatalf("UpsertPendingContinuation error = %v", err)
+	}
+	if id <= 0 {
+		t.Fatalf("expected positive id, got %d", id)
+	}
+
+	rows, err := st.ListPendingContinuations(ctx, "pending")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ProfileID != "agy2" || rows[0].Status != "pending" {
+		t.Fatalf("unexpected rows: %+v", rows)
+	}
+
+	if err := st.UpdatePendingContinuationChild(ctx, id, "child-uuid", "antigravity-cli:child-uuid"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkPendingContinuationSynced(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+
+	pendingOnly, err := st.ListPendingContinuations(ctx, "pending")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pendingOnly) != 0 {
+		t.Fatalf("expected 0 pending after sync, got %d", len(pendingOnly))
+	}
+
+	synced, err := st.ListPendingContinuations(ctx, "synced")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) != 1 || synced[0].ChildAVSessionID != "antigravity-cli:child-uuid" || synced[0].SyncedAt == "" {
+		t.Fatalf("unexpected synced row: %+v", synced)
+	}
+
+	// Mark failed test
+	id2, err := st.UpsertPendingContinuation(ctx, PendingContinuation{
+		TmuxSessionID:     "$118",
+		TmuxSessionName:   "autodl-tmp-12",
+		TmuxCreatedAt:     1796960100,
+		AgentType:         "agy",
+		ProfileID:         "agy",
+		ParentAVSessionID: "antigravity-cli:p2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkPendingContinuationFailed(ctx, id2, "400 cycle detected"); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := st.ListPendingContinuations(ctx, "failed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(failed) != 1 || failed[0].ErrorMessage != "400 cycle detected" {
+		t.Fatalf("unexpected failed rows: %+v", failed)
 	}
 }
