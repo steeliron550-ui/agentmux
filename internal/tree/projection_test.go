@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/steeliron550-ui/agentmux/internal/agentsview"
+	"github.com/steeliron550-ui/agentmux/internal/config"
 	"github.com/steeliron550-ui/agentmux/internal/provider"
 	"github.com/steeliron550-ui/agentmux/internal/tmux"
 )
@@ -90,4 +91,38 @@ func makeTestAGYRegistry(t *testing.T, pidCID map[int]string) *provider.Registry
 		ProcRoot:    procRoot,
 	})
 	return provider.NewRegistry(agy, provider.NewClaudeProvider(procRoot))
+}
+
+func TestMultiPaneBellAggregationAndAgentPaneSelection(t *testing.T) {
+	ctx := context.Background()
+	reg := makeTestAGYRegistry(t, map[int]string{
+		101: "cid-pane-agent",
+	})
+	tm := &mockTmux{
+		sessions: []tmux.Session{
+			{ID: "$50", Name: "multi-1", CreatedAt: 500},
+		},
+		panes: []tmux.Pane{
+			// Active window/pane running zsh
+			{SessionID: "$50", WindowID: "@1", WindowActive: true, WindowBellFlag: false, PaneID: "%1", PaneActive: true, Command: "zsh", PID: 100, CWD: "/tmp"},
+			// Background window/pane running agy with bell flag set
+			{SessionID: "$50", WindowID: "@2", WindowActive: false, WindowBellFlag: true, PaneID: "%2", PaneActive: true, Command: "agy", PID: 101, CWD: "/tmp"},
+		},
+	}
+
+	b := NewBuilder(tm, nil, nil, reg, &config.ProjectRegistry{}, nil)
+	res, err := b.Build(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Tree.Roots) != 1 {
+		t.Fatalf("expected 1 root, got %d", len(res.Tree.Roots))
+	}
+	root := res.Tree.Roots[0]
+	if root.AgentPaneID != "%2" || root.AgentType != "agy" {
+		t.Errorf("expected background agent pane %%2 selected over active shell %%1, got pane=%q type=%q", root.AgentPaneID, root.AgentType)
+	}
+	if len(res.LiveSessions) != 1 || !res.LiveSessions[0].BellFlag {
+		t.Errorf("expected BellFlag=true aggregated across windows, got %+v", res.LiveSessions)
+	}
 }
