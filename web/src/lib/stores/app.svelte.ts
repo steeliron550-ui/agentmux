@@ -9,6 +9,7 @@ import type {
   Preferences,
   Profile,
   ProjectInfo,
+  SseStateChangedEvent,
   TreeNode,
   TreeResponse,
   WsConnectionStatus,
@@ -176,6 +177,45 @@ export function resolveSelectedNode(
     if (byKey) return byKey;
   }
   return null;
+}
+
+export function applyStateChangedToTree(
+  tree: TreeResponse,
+  evt: SseStateChangedEvent,
+): { tree: TreeResponse; matched: boolean } {
+  let matched = false;
+  const patchList = (nodes: TreeNode[]): TreeNode[] =>
+    nodes.map((node) => {
+      const isMatch =
+        (evt.node_key && node.node_key === evt.node_key) ||
+        (evt.tmux_session_id && node.tmux_session_id === evt.tmux_session_id) ||
+        (evt.av_session_id && node.av_session_id === evt.av_session_id);
+
+      const children = node.children?.length ? patchList(node.children) : [];
+      if (isMatch) {
+        matched = true;
+        return {
+          ...node,
+          state: evt.state,
+          state_detail: evt.detail ?? node.state_detail,
+          unread_done: evt.unread_done,
+          children,
+        };
+      }
+      return children !== node.children ? { ...node, children } : node;
+    });
+
+  const roots = patchList(tree.roots);
+  const collapsed = patchList(tree.collapsed);
+  return {
+    matched,
+    tree: {
+      ...tree,
+      roots,
+      collapsed,
+      unread_count: typeof evt.unread_count === 'number' ? evt.unread_count : countUnreadNodes(roots),
+    },
+  };
 }
 
 export function clearDoneOnNodeInTree(
