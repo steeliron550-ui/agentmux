@@ -219,3 +219,39 @@ func (c *ExecClient) ListSessions(ctx context.Context) ([]Session, error) {
 	}
 	return sessions, nil
 }
+
+func (c *ExecClient) ListPanes(ctx context.Context) ([]Pane, error) {
+	const format = "#{session_id}\t#{window_id}\t#{window_active}\t#{window_bell_flag}\t#{pane_id}\t#{pane_active}\t#{pane_current_command}\t#{pane_pid}\t#{pane_title}\t#{pane_current_path}"
+	out, err := c.runner.Run(ctx, "list-panes", "-a", "-F", format)
+	if err != nil {
+		if isNoServerError(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	var panes []Pane
+	for _, line := range strings.Split(strings.TrimRight(out, "\r\n"), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 10)
+		if len(parts) < 10 {
+			continue
+		}
+		pid, _ := strconv.Atoi(parts[7])
+		panes = append(panes, Pane{
+			SessionID:      parts[0],
+			WindowID:       parts[1],
+			WindowActive:   parts[2] == "1",
+			WindowBellFlag: parts[3] == "1",
+			PaneID:         parts[4],
+			PaneActive:     parts[5] == "1",
+			Command:        parts[6],
+			PID:            pid,
+			Title:          parts[8],
+			CWD:            parts[9],
+		})
+	}
+	return panes, nil
+}
