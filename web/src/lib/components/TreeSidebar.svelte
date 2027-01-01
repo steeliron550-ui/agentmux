@@ -1,6 +1,7 @@
 <script lang="ts">
   import TreeNodeItem from './TreeNodeItem.svelte';
   import { appStore } from '../stores/app.svelte';
+  import type { AgentTypeFilter } from '../types';
 
   let {
     width = 310,
@@ -15,6 +16,13 @@
   } = $props();
 
   let resizing = $state(false);
+
+  const filterChips: Array<{ id: AgentTypeFilter; label: string }> = [
+    { id: 'all', label: '全部' },
+    { id: 'agy', label: 'AGY' },
+    { id: 'claude', label: 'Claude' },
+    { id: 'other', label: 'Shell及其他' },
+  ];
 
   function startResize(e: MouseEvent): void {
     e.preventDefault();
@@ -77,6 +85,34 @@
             ◂
           </button>
         </div>
+      </div>
+
+      <div class="filter-chips" role="tablist" aria-label="Agent 类型筛选">
+        {#each filterChips as chip (chip.id)}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={appStore.typeFilter === chip.id}
+            class="chip"
+            class:active={appStore.typeFilter === chip.id}
+            onclick={() => (appStore.typeFilter = chip.id)}
+          >
+            {chip.label}
+          </button>
+        {/each}
+      </div>
+
+      <div class="project-row">
+        <select
+          class="project-select"
+          aria-label="按项目筛选"
+          bind:value={appStore.projectFilter}
+        >
+          <option value="">全部项目</option>
+          {#each appStore.allProjects as proj (proj)}
+            <option value={proj}>{proj}</option>
+          {/each}
+        </select>
       </div>
     </div>
 
@@ -197,6 +233,39 @@
 
   .icon-btn:hover:not(:disabled) {
     filter: brightness(1.08);
+  }
+
+  .filter-chips {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .chip {
+    border: 1px solid var(--border-color);
+    background: transparent;
+    color: var(--text-secondary);
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+
+  .chip.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    font-weight: 600;
+  }
+
+  .project-select {
+    width: 100%;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font-size: 12px;
   }
 
   .tree-scroll {
