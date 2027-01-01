@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/steeliron550-ui/agentmux/internal/tmux"
 	_ "modernc.org/sqlite"
 )
 
@@ -493,4 +494,55 @@ func unescapePbtxtString(s string) string {
 		b.WriteByte(s[i])
 	}
 	return strings.TrimSpace(b.String())
+}
+
+func (p *AGYProvider) BuildLaunchPlan(req LaunchRequest) (LaunchPlan, error) {
+	prof := p.profileByID(req.ProfileID)
+	if prof == nil {
+		prof = p.profileByID("agy")
+	}
+	bin := "agy"
+	if prof != nil && prof.Binary != "" {
+		bin = prof.Binary
+	}
+
+	if req.ResumeCID != "" {
+		inner := tmux.ShellQuote(bin) + " --resume " + tmux.ShellQuote(req.ResumeCID)
+		return LaunchPlan{
+			ShellCommand: wrapResilientShell(inner),
+		}, nil
+	}
+
+	if req.Mode == "shell" {
+		plan := LaunchPlan{ShellCommand: ""}
+		text := req.PrefillText
+		if text == "" {
+			text = req.InitialPrompt
+		}
+		if text != "" {
+			plan.PrefillText = tmux.ShellQuote(bin) + " -i " + tmux.ShellQuote(text)
+		}
+		return plan, nil
+	}
+
+	// Direct mode (default)
+	inner := tmux.ShellQuote(bin)
+	if req.InitialPrompt != "" {
+		inner = tmux.ShellQuote(bin) + " -i " + tmux.ShellQuote(req.InitialPrompt)
+	}
+	plan := LaunchPlan{
+		ShellCommand: wrapResilientShell(inner),
+	}
+	if req.InitialPrompt == "" && req.PrefillText != "" {
+		plan.PrefillText = req.PrefillText
+	}
+	return plan, nil
+}
+
+func wrapResilientShell(innerCmd string) string {
+	script := fmt.Sprintf(
+		`%s; ret=$?; if [ $ret -ne 0 ]; then printf "\r\n[agentmux] exited with status %%d\r\n" "$ret"; exec "${SHELL:-/bin/zsh}"; fi`,
+		innerCmd,
+	)
+	return "sh -lc " + tmux.ShellQuote(script)
 }
