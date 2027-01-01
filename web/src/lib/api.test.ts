@@ -6,6 +6,7 @@ import {
   fetchTree,
   setStoredToken,
   setUnauthorizedHandler,
+  uploadClipboardImage,
 } from './api';
 
 describe('api URL builders and auth handling', () => {
@@ -57,5 +58,19 @@ describe('api URL builders and auth handling', () => {
 
     await expect(fetchTree()).rejects.toBeInstanceOf(ApiError);
     expect(onUnauth).toHaveBeenCalledTimes(1);
+  });
+
+  it('uploads clipboard image via multipart FormData', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ path: '/home/u/.local/share/agentmux/uploads/clip-1.png' }), {
+        status: 200,
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const blob = new Blob(['fake-png'], { type: 'image/png' });
+    const uploaded = await uploadClipboardImage(blob, 'shot.png');
+    expect(uploaded).toBe('/home/u/.local/share/agentmux/uploads/clip-1.png');
+    expect(fetchMock.mock.calls[0][0]).toBe('./api/uploads/image');
   });
 });
