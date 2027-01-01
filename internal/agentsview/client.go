@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -174,4 +175,88 @@ func parseAPIError(status int, body []byte) error {
 		}
 	}
 	return &APIError{StatusCode: status, Message: msg}
+}
+
+func (c *HTTPClient) GetSessionsByIDs(ctx context.Context, ids []string) ([]Session, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	now := time.Now()
+	seen := make(map[string]struct{}, len(ids))
+	uniqueIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	if len(uniqueIDs) == 0 {
+		return nil, nil
+	}
+
+	var result []Session
+	var missing []string
+
+	c.mu.RLock()
+	ttl := c.cacheTTL
+	if ttl > 0 {
+		for _, id := range uniqueIDs {
+			if cached, ok := c.sessionsCache[id]; ok && now.Before(cached.expiresAt) {
+				result = append(result, cached.sess)
+			} else {
+				missing = append(missing, id)
+			}
+		}
+	} else {
+		missing = uniqueIDs
+	}
+	c.mu.RUnlock()
+
+	const chunkSize = 100
+	for start := 0; start < len(missing); start += chunkSize {
+		end := start + chunkSize
+		if end > len(missing) {
+			end = len(missing)
+		}
+		chunk := missing[start:end]
+
+		q := url.Values{}
+		q.Set("ids", strings.Join(chunk, ","))
+		q.Set("limit", "100")
+		q.Set("include_children", "true")
+		reqURL := c.baseURL + "/api/v1/sessions?" + q.Encode()
+
+		body, status, err := c.doRequest(ctx, http.MethodGet, reqURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return nil, parseAPIError(status, body)
+		}
+
+		var payload struct {
+			Sessions []Session `json:"sessions"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return nil, fmt.Errorf("decode sessions response: %w", err)
+		}
+
+		if ttl > 0 {
+			exp := time.Now().Add(ttl)
+			c.mu.Lock()
+			for _, s := range payload.Sessions {
+				c.sessionsCache[s.ID] = cachedSession{sess: s, expiresAt: exp}
+			}
+			c.mu.Unlock()
+		}
+		result = append(result, payload.Sessions...)
+	}
+
+	return result, nil
 }
