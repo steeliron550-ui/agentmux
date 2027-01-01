@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -179,4 +180,42 @@ func isNoServerError(err error) bool {
 		strings.Contains(msg, "no current client") ||
 		strings.Contains(msg, "error connecting to") ||
 		strings.Contains(msg, "no sessions")
+}
+
+func (c *ExecClient) ListSessions(ctx context.Context) ([]Session, error) {
+	const format = "#{session_id}\t#{session_name}\t#{session_created}\t#{session_activity}\t#{session_attached}\t#{@cc_project}"
+	out, err := c.runner.Run(ctx, "list-sessions", "-F", format)
+	if err != nil {
+		if isNoServerError(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	var sessions []Session
+	for _, line := range strings.Split(strings.TrimRight(out, "\r\n"), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 6)
+		if len(parts) < 5 {
+			continue
+		}
+		created, _ := strconv.ParseInt(parts[2], 10, 64)
+		activity, _ := strconv.ParseInt(parts[3], 10, 64)
+		attached := parts[4] != "" && parts[4] != "0"
+		ccProj := ""
+		if len(parts) >= 6 {
+			ccProj = strings.TrimSpace(parts[5])
+		}
+		sessions = append(sessions, Session{
+			ID:         parts[0],
+			Name:       parts[1],
+			CreatedAt:  created,
+			ActivityAt: activity,
+			Attached:   attached,
+			CCProject:  ccProj,
+		})
+	}
+	return sessions, nil
 }
