@@ -272,3 +272,62 @@ FROM pending_continuations`)
 	}
 	return out, rows.Err()
 }
+
+func (s *Store) UpdatePendingContinuationChild(ctx context.Context, id int64, childCID, childAVSessionID string) error {
+	const q = `
+UPDATE pending_continuations
+SET child_cid = ?, child_av_session_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+WHERE id = ?;`
+	_, err := s.db.ExecContext(ctx, q, childCID, childAVSessionID, id)
+	if err != nil {
+		return fmt.Errorf("update pending_continuation child: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) MarkPendingContinuationSynced(ctx context.Context, id int64) error {
+	const q = `
+UPDATE pending_continuations
+SET status = 'synced',
+    error_message = '',
+    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+    synced_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+WHERE id = ?;`
+	_, err := s.db.ExecContext(ctx, q, id)
+	if err != nil {
+		return fmt.Errorf("mark pending_continuation synced: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) MarkPendingContinuationFailed(ctx context.Context, id int64, errMsg string) error {
+	const q = `
+UPDATE pending_continuations
+SET status = 'failed',
+    error_message = ?,
+    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+WHERE id = ?;`
+	_, err := s.db.ExecContext(ctx, q, errMsg, id)
+	if err != nil {
+		return fmt.Errorf("mark pending_continuation failed: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) DeletePendingContinuationByID(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM pending_continuations WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) DeletePendingContinuationByTmux(ctx context.Context, tmuxSessionID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM pending_continuations WHERE tmux_session_id = ?`, tmuxSessionID)
+	return err
+}
+
+func (s *Store) DeletePendingContinuationByAVID(ctx context.Context, avSessionID string) error {
+	if avSessionID == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM pending_continuations WHERE child_av_session_id = ?`, avSessionID)
+	return err
+}
