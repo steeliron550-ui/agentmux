@@ -190,4 +190,29 @@ func TestRuntimeStatesAndPreferences(t *testing.T) {
 	if len(states) != 1 || states[0].State != "waiting_input" || states[0].Detail != "Allow bash?" {
 		t.Fatalf("unexpected states: %+v", states)
 	}
+
+	// Preferences defaults & partial update clamping
+	prefs, err := st.GetPreferences(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prefs.LaunchMode != "direct" || prefs.FontSize != 14 || !prefs.InjectParentContext {
+		t.Fatalf("unexpected default prefs: %+v", prefs)
+	}
+
+	updated, err := st.UpdatePreferences(ctx, map[string]any{
+		"launch_mode": "shell",
+		"font_size":   99,
+		"theme":       "light",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.LaunchMode != "shell" || updated.FontSize != 24 || updated.Theme != "light" {
+		t.Fatalf("unexpected updated prefs: %+v", updated)
+	}
+
+	if _, err := st.UpdatePreferences(ctx, map[string]any{"launch_mode": "invalid"}); err == nil {
+		t.Errorf("expected error for invalid launch_mode")
+	}
 }
