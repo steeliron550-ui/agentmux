@@ -847,6 +847,18 @@ func (m *Machine) BroadcastTreeUpdated(reason string) {
 	})
 }
 
+// --- Helpers ---
+
+func countNonControlBytes(b []byte) int {
+	n := 0
+	for _, c := range b {
+		if c >= 0x20 && c != 0x7f {
+			n++
+		}
+	}
+	return n
+}
+
 // Ensure deterministic order helper for external callers if needed.
 func SortedStateKeys(states map[string]SessionState) []string {
 	keys := make([]string, 0, len(states))
