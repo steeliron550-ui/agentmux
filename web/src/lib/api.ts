@@ -1,3 +1,5 @@
+import type { TreeResponse } from './types';
+
 export const TOKEN_STORAGE_KEY = 'agentmux_token';
 
 export class ApiError extends Error {
@@ -75,4 +77,75 @@ export function buildEventsUrl(
   const url = new URL('./api/events', baseHref);
   url.searchParams.set('token', token);
   return url.toString();
+}
+
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  options: { tokenOverride?: string; skipUnauthorizedHook?: boolean } = {},
+): Promise<T> {
+  const token = options.tokenOverride ?? getStoredToken();
+  const headers = new Headers(init.headers ?? {});
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  if (init.body && typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(path, {
+    ...init,
+    headers,
+  });
+
+  if (res.status === 401) {
+    if (!options.skipUnauthorizedHook && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
+    throw new ApiError(401, 'Unauthorized');
+  }
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    let msg = text || `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(text) as { error?: string; message?: string };
+      if (parsed.error) msg = parsed.error;
+      else if (parsed.message) msg = parsed.message;
+    } catch {
+      // keep raw text
+    }
+    throw new ApiError(res.status, msg, text);
+  }
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await res.text();
+  if (!text) {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
+}
+
+export async function checkAuth(tokenOverride?: string): Promise<boolean> {
+  try {
+    const res = await request<{ authenticated: boolean }>(
+      './api/auth/check',
+      { method: 'GET' },
+      { tokenOverride, skipUnauthorizedHook: true },
+    );
+    return Boolean(res?.authenticated);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      return false;
+    }
+    throw err;
+  }
+}
+
+export function fetchTree(refresh = false): Promise<TreeResponse> {
+  const url = refresh ? './api/tree?refresh=1' : './api/tree';
+  return request<TreeResponse>(url, { method: 'GET' });
 }
