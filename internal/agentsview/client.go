@@ -279,3 +279,42 @@ func (c *HTTPClient) GetSession(ctx context.Context, id string) (*Session, error
 	}
 	return &sess, nil
 }
+
+func (c *HTTPClient) GetContinuations(ctx context.Context) ([]Continuation, error) {
+	now := time.Now()
+	c.mu.RLock()
+	if c.cacheTTL > 0 && c.continuationsCache != nil && now.Before(c.continuationsCache.expiresAt) {
+		items := append([]Continuation(nil), c.continuationsCache.items...)
+		c.mu.RUnlock()
+		return items, nil
+	}
+	ttl := c.cacheTTL
+	c.mu.RUnlock()
+
+	reqURL := c.baseURL + "/api/v1/session-continuations"
+	body, status, err := c.doRequest(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, parseAPIError(status, body)
+	}
+
+	var payload struct {
+		Continuations []Continuation `json:"continuations"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("decode continuations response: %w", err)
+	}
+
+	if ttl > 0 {
+		c.mu.Lock()
+		c.continuationsCache = &cachedContinuations{
+			items:     append([]Continuation(nil), payload.Continuations...),
+			expiresAt: time.Now().Add(ttl),
+		}
+		c.mu.Unlock()
+	}
+
+	return payload.Continuations, nil
+}
