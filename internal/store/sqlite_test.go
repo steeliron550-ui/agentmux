@@ -160,3 +160,34 @@ func TestHiddenSessionsKeyedAndGC(t *testing.T) {
 		t.Fatalf("expected empty hidden sessions after unhide, got %+v", hidden)
 	}
 }
+
+func TestRuntimeStatesAndPreferences(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	err = st.UpsertRuntimeState(ctx, RuntimeState{
+		SessionKey:    "av:antigravity-cli:abc",
+		AVSessionID:   "antigravity-cli:abc",
+		TmuxSessionID: "$5",
+		AgentType:     "agy",
+		ProfileID:     "agy3",
+		State:         "waiting_input",
+		Detail:        "Allow bash?",
+		UnreadDone:    false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	states, err := st.ListRuntimeStates(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(states) != 1 || states[0].State != "waiting_input" || states[0].Detail != "Allow bash?" {
+		t.Fatalf("unexpected states: %+v", states)
+	}
+}
