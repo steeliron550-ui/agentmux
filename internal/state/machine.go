@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -413,6 +414,56 @@ func (m *Machine) removeRecordLocked(target *sessionRecord) {
 			break
 		}
 	}
+}
+
+func (m *Machine) resolveRecordLocked(nodeKey, tmuxID, avID string) *sessionRecord {
+	if tmuxID != "" {
+		if rec, ok := m.byTmux[tmuxID]; ok {
+			return rec
+		}
+		if mappedAV := m.tmuxToAV[tmuxID]; mappedAV != "" {
+			if rec, ok := m.byAV[mappedAV]; ok {
+				return rec
+			}
+		}
+	}
+	if avID != "" {
+		if rec, ok := m.byAV[avID]; ok {
+			return rec
+		}
+		if mappedTmux := m.avToTmux[avID]; mappedTmux != "" {
+			if rec, ok := m.byTmux[mappedTmux]; ok {
+				return rec
+			}
+		}
+	}
+	if nodeKey != "" {
+		if strings.HasPrefix(nodeKey, "av:") {
+			id := strings.TrimPrefix(nodeKey, "av:")
+			if rec, ok := m.byAV[id]; ok {
+				return rec
+			}
+			if mappedTmux := m.avToTmux[id]; mappedTmux != "" {
+				if rec, ok := m.byTmux[mappedTmux]; ok {
+					return rec
+				}
+			}
+		}
+		if strings.HasPrefix(nodeKey, "tmux:") {
+			parts := strings.SplitN(strings.TrimPrefix(nodeKey, "tmux:"), ":", 2)
+			if len(parts) >= 1 && parts[0] != "" {
+				if rec, ok := m.byTmux[parts[0]]; ok {
+					return rec
+				}
+			}
+		}
+		for _, rec := range m.records {
+			if rec.nodeKey == nodeKey {
+				return rec
+			}
+		}
+	}
+	return nil
 }
 
 func (r *sessionRecord) toSessionState() SessionState {
