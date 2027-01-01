@@ -163,6 +163,83 @@ func (p *AGYProvider) MatchCommand(paneCmd string, panePID int) bool {
 	return false
 }
 
+func (p *AGYProvider) InspectPane(paneCmd string, panePID int, paneTitle string) (*DetectedSession, error) {
+	det := &DetectedSession{
+		AgentType: "agy",
+	}
+
+	var matchedProfile *Profile
+	var rawCID string
+
+	if m := agyCmdRe.FindStringSubmatch(strings.TrimSpace(paneCmd)); len(m) == 2 {
+		if m[1] == "" {
+			matchedProfile = p.profileByID("agy")
+		} else {
+			matchedProfile = p.profileByID("agy" + m[1])
+		}
+	}
+
+	if panePID > 0 {
+		pids := collectDescendantPIDs(p.procRoot, panePID, procMaxDepth, procMaxVisitedPIDs)
+		for _, pid := range pids {
+			args := readProcCmdline(p.procRoot, pid)
+			if len(args) > 0 {
+				if appDir := extractAppDataDir(args); appDir != "" {
+					resolvedDir := p.resolveAppDataDir(appDir)
+					if prof := p.profileByDataDir(resolvedDir); prof != nil {
+						matchedProfile = prof
+					}
+				}
+				if matchedProfile == nil {
+					base := filepath.Base(args[0])
+					if m := agyCmdRe.FindStringSubmatch(base); len(m) == 2 {
+						id := "agy"
+						if m[1] != "" {
+							id = "agy" + m[1]
+						}
+						if prof := p.profileByID(id); prof != nil {
+							matchedProfile = prof
+						}
+					}
+				}
+			}
+
+			if rawCID == "" {
+				cid, lockProfileDir := p.inspectProcPresenceFD(pid)
+				if cid != "" {
+					rawCID = cid
+				}
+				if lockProfileDir != "" {
+					if prof := p.profileByDataDir(lockProfileDir); prof != nil {
+						matchedProfile = prof
+					}
+				}
+			}
+		}
+	}
+
+	if rawCID == "" && paneTitle != "" {
+		if m := titleConvRe.FindStringSubmatch(paneTitle); len(m) == 2 {
+			rawCID = m[1]
+		}
+	}
+
+	if matchedProfile == nil {
+		matchedProfile = p.profileByID("agy")
+	}
+	det.Profile = matchedProfile
+
+	if rawCID != "" {
+		det.RawCID = rawCID
+		det.AVSessionID = "antigravity-cli:" + rawCID
+		if matchedProfile != nil {
+			det.Title = ResolveAGYTitle(matchedProfile.DataDir, rawCID)
+		}
+	}
+
+	return det, nil
+}
+
 func (p *AGYProvider) profileByID(id string) *Profile {
 	for i := range p.profiles {
 		if p.profiles[i].ID == id {
