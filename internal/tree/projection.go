@@ -537,10 +537,25 @@ func (b *Builder) Build(ctx context.Context, refresh bool) (*BuildResult, error)
 		}
 	}
 
-	// Collect projected nodes
-	roots := make([]*TreeNode, 0, len(nodeByKey))
-	for _, node := range nodeByKey {
-		roots = append(roots, node)
+	// Attach children to parents (with cycle safety)
+	var roots []*TreeNode
+	attached := make(map[string]bool, len(nodeByKey))
+	for key, node := range nodeByKey {
+		pKey := parentEdge[key]
+		if pKey == "" || pKey == key {
+			roots = append(roots, node)
+			attached[key] = true
+			continue
+		}
+		parentNode, ok := nodeByKey[pKey]
+		if !ok || wouldCreateCycle(key, pKey, parentEdge) {
+			roots = append(roots, node)
+			attached[key] = true
+			continue
+		}
+		node.ParentNodeKey = pKey
+		parentNode.Children = append(parentNode.Children, node)
+		attached[key] = true
 	}
 
 	// Build collapsed list
