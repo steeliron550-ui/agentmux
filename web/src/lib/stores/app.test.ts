@@ -3,7 +3,11 @@ import { setStoredToken } from '../api';
 import type { TreeNode, TreeResponse } from '../types';
 import {
   AppStore,
+  DEFAULT_PREFERENCES,
+  DEFAULT_PROFILES,
   applyStateChangedToTree,
+  buildDerivePayload,
+  chooseDefaultProfile,
   clearDoneOnNodeInTree,
   filterTreeNodes,
   pickNextUrgentNode,
@@ -28,7 +32,7 @@ function makeNode(overrides: Partial<TreeNode>): TreeNode {
   };
 }
 
-describe('tree filtering, projection, and priority jump', () => {
+describe('tree filtering, projection, priority jump, and derive payload', () => {
   it('preserves full skeleton ancestors when filtering by type and project', () => {
     const grandChildAgy = makeNode({
       node_key: 'av:antigravity-cli:child-1',
@@ -156,6 +160,52 @@ describe('tree filtering, projection, and priority jump', () => {
     const resolved = resolveSelectedNode(tree, '$117', 'tmux:$117:1700000');
     expect(resolved?.node_key).toBe('av:antigravity-cli:uuid-999');
     expect(resolved?.tmux_session_id).toBe('$117');
+  });
+
+  it('constructs derive payload with parent context and profile strategy', () => {
+    const parent = makeNode({
+      node_key: 'av:antigravity-cli:1234-abcd',
+      av_session_id: 'antigravity-cli:1234-abcd',
+      raw_cid: '1234-abcd',
+      profile_id: 'agy3',
+      cwd: '/home/whr/repo',
+      project: 'demo',
+    });
+
+    expect(chooseDefaultProfile(parent, DEFAULT_PREFERENCES, DEFAULT_PROFILES)).toBe('agy3');
+    expect(
+      chooseDefaultProfile(
+        parent,
+        { ...DEFAULT_PREFERENCES, profile_strategy: 'fixed', default_profile: 'agy2' },
+        DEFAULT_PROFILES,
+      ),
+    ).toBe('agy2');
+
+    const payload = buildDerivePayload({
+      parent,
+      project: 'demo',
+      cwd: '/home/whr/repo',
+      agentType: 'agy',
+      profileId: 'agy3',
+      launchMode: 'direct',
+      name: '',
+      injectContext: true,
+      contextPrompt: '前序会话 ID: 1234-abcd，继续：',
+      initialTask: '修复测试',
+    });
+    expect(payload).toEqual({
+      parent_node_key: 'av:antigravity-cli:1234-abcd',
+      parent_av_session_id: 'antigravity-cli:1234-abcd',
+      project: 'demo',
+      cwd: '/home/whr/repo',
+      agent_type: 'agy',
+      profile_id: 'agy3',
+      launch_mode: 'direct',
+      name: undefined,
+      inject_context: true,
+      context_prompt: '前序会话 ID: 1234-abcd，继续：',
+      initial_task: '修复测试',
+    });
   });
 
   it('applies SSE state_changed events to matching tree node', () => {
