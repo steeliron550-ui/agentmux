@@ -1,5 +1,12 @@
 package state
 
+import (
+	"sync"
+	"time"
+
+	"github.com/steeliron550-ui/agentmux/internal/store"
+)
+
 const (
 	StateWorking      = "working"
 	StateWaitingInput = "waiting_input"
@@ -91,4 +98,79 @@ type focusTarget struct {
 	nodeKey       string
 	tmuxSessionID string
 	avSessionID   string
+}
+
+type sessionRecord struct {
+	nodeKey        string
+	tmuxSessionID  string
+	tmuxCreatedAt  int64
+	avSessionID    string
+	agentType      string
+	profileID      string
+	title          string
+	project        string
+	agentPaneID    string
+	hidden         bool
+	state          string
+	detail         string
+	unreadDone     bool
+	hasHooks       bool
+	updatedAt      time.Time
+	lastOutputAt   time.Time
+	lastBellAt     time.Time
+	burstStart     time.Time
+	burstBytes     int
+	tmuxActivityAt int64
+	lastCaptureSum string
+}
+
+type Machine struct {
+	store *store.Store
+	nowFn func() time.Time
+
+	mu      sync.RWMutex
+	records []*sessionRecord
+	byTmux  map[string]*sessionRecord
+	byAV    map[string]*sessionRecord
+
+	avToTmux map[string]string
+	tmuxToAV map[string]string
+
+	focusClients map[string]focusTarget
+
+	persistCh chan store.RuntimeState
+
+	subMu       sync.RWMutex
+	nextSubID   uint64
+	subscribers map[uint64]chan SSEEvent
+}
+
+func NewMachine(st *store.Store) *Machine {
+	m := &Machine{
+		store:        st,
+		nowFn:        time.Now,
+		byTmux:       make(map[string]*sessionRecord),
+		byAV:         make(map[string]*sessionRecord),
+		avToTmux:     make(map[string]string),
+		tmuxToAV:     make(map[string]string),
+		focusClients: make(map[string]focusTarget),
+		persistCh:    make(chan store.RuntimeState, 512),
+		subscribers:  make(map[uint64]chan SSEEvent),
+	}
+	return m
+}
+
+func (m *Machine) SetNowFunc(fn func() time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if fn != nil {
+		m.nowFn = fn
+	}
+}
+
+func (m *Machine) now() time.Time {
+	if m.nowFn != nil {
+		return m.nowFn().UTC()
+	}
+	return time.Now().UTC()
 }
