@@ -7,12 +7,14 @@
   import { WebglAddon } from '@xterm/addon-webgl';
   import '@xterm/xterm/css/xterm.css';
 
-  import { buildWsUrl, getStoredToken } from '../api';
+  import { buildWsUrl, getStoredToken, uploadClipboardImage } from '../api';
   import { appStore } from '../stores/app.svelte';
   import {
     CSI_U_SHIFT_ENTER,
     CTRL_C_SEQ,
     decideCtrlC,
+    extractPastePayload,
+    formatUploadedPathForTerminal,
     isCtrlV,
     isJumpUrgentShortcut,
     isShiftEnter,
@@ -22,6 +24,7 @@
   let { tmuxSessionId }: { tmuxSessionId: string } = $props();
 
   let containerEl: HTMLDivElement | undefined = $state();
+  let uploadingImage = $state(false);
   let term: Terminal | null = null;
   let fitAddon: FitAddon | null = null;
   let webglAddon: WebglAddon | null = null;
@@ -113,6 +116,69 @@
     resizeTimer = setTimeout(() => {
       fitAndResize();
     }, 50);
+  }
+
+  async function uploadAndInsertImage(blob: Blob, filename = 'clipboard.png'): Promise<void> {
+    uploadingImage = true;
+    try {
+      const remotePath = await uploadClipboardImage(blob, filename);
+      const formatted = formatUploadedPathForTerminal(remotePath);
+      if (formatted) {
+        sendBinaryText(formatted);
+      }
+      appStore.showToast(`图片已上传: ${remotePath}`, 2500);
+    } catch (err) {
+      appStore.showToast(
+        err instanceof Error ? `图片上传失败: ${err.message}` : '图片上传失败',
+      );
+    } finally {
+      uploadingImage = false;
+      term?.focus();
+    }
+  }
+
+  async function fallbackNavigatorClipboardPaste(): Promise<void> {
+    if (!navigator.clipboard) return;
+    try {
+      if (typeof navigator.clipboard.read === 'function') {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((t) => t.startsWith('image/'));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            await uploadAndInsertImage(blob, `clipboard.${imgType.split('/')[1] || 'png'}`);
+            return;
+          }
+        }
+      }
+      if (typeof navigator.clipboard.readText === 'function') {
+        const text = await navigator.clipboard.readText();
+        if (text && term) {
+          term.paste(text);
+        }
+      }
+    } catch {
+      // clipboard permission denied
+    }
+  }
+
+  function handlePasteEvent(ev: ClipboardEvent): void {
+    const payload = extractPastePayload(ev.clipboardData);
+    if (payload.kind === 'image' && payload.file) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      void uploadAndInsertImage(payload.file, payload.file.name || 'clipboard.png');
+      return;
+    }
+    if (payload.kind === 'text' && payload.text) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      term?.paste(payload.text);
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    void fallbackNavigatorClipboardPaste();
   }
 
   function connectWebSocket(): void {
@@ -305,6 +371,8 @@
       ws.send(bytes);
     });
 
+    containerEl.addEventListener('paste', handlePasteEvent, true);
+
     fit.fit();
     resizeObserver = new ResizeObserver(() => {
       scheduleResize();
@@ -336,6 +404,7 @@
     if (reconnectTimer) clearTimeout(reconnectTimer);
     if (pingTimer) clearInterval(pingTimer);
     resizeObserver?.disconnect();
+    containerEl?.removeEventListener('paste', handlePasteEvent, true);
     if (ws) {
       try {
         ws.close();
@@ -362,6 +431,10 @@
     onclick={() => term?.focus()}
     role="presentation"
   ></div>
+
+  {#if uploadingImage}
+    <div class="upload-banner">正在上传剪贴板图片...</div>
+  {/if}
 </div>
 
 <style>
@@ -385,5 +458,19 @@
 
   .terminal-container :global(.xterm) {
     height: 100%;
+  }
+
+  .upload-banner {
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+    background: var(--bg-panel);
+    border: 1px solid var(--accent);
+    color: var(--text-primary);
+    font-size: 12px;
+    padding: 6px 12px;
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+    z-index: 20;
   }
 </style>
