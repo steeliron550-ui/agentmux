@@ -9,6 +9,15 @@
 
   import { buildWsUrl, getStoredToken } from '../api';
   import { appStore } from '../stores/app.svelte';
+  import {
+    CSI_U_SHIFT_ENTER,
+    CTRL_C_SEQ,
+    decideCtrlC,
+    isCtrlV,
+    isJumpUrgentShortcut,
+    isShiftEnter,
+    isTerminalPassthroughShortcut,
+  } from '../utils/terminalKeys';
 
   let { tmuxSessionId }: { tmuxSessionId: string } = $props();
 
@@ -229,6 +238,59 @@
       // Graceful fallback to default canvas/DOM renderer
       webglAddon = null;
     }
+
+    terminal.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
+      if (isJumpUrgentShortcut(ev)) {
+        if (ev.type === 'keydown') {
+          ev.preventDefault();
+          void appStore.jumpToNextUrgent();
+        }
+        return false;
+      }
+
+      if (isShiftEnter(ev)) {
+        if (ev.type === 'keydown') {
+          ev.preventDefault();
+          sendBinaryText(CSI_U_SHIFT_ENTER);
+        }
+        return false;
+      }
+
+      if (ev.ctrlKey && !ev.altKey && !ev.metaKey && ev.key.toLowerCase() === 'c') {
+        if (ev.type !== 'keydown') return false;
+        const decision = decideCtrlC(
+          ev,
+          terminal.hasSelection(),
+          terminal.getSelection(),
+        );
+        if (decision.action === 'copy') {
+          ev.preventDefault();
+          void navigator.clipboard?.writeText(decision.text).catch(() => {});
+          terminal.clearSelection();
+          return false;
+        }
+        if (decision.action === 'sigint') {
+          ev.preventDefault();
+          sendBinaryText(CTRL_C_SEQ);
+          return false;
+        }
+        return false;
+      }
+
+      if (isCtrlV(ev)) {
+        // Return false so xterm doesn't emit ^V; allow browser paste event to fire
+        return false;
+      }
+
+      if (isTerminalPassthroughShortcut(ev)) {
+        if (ev.type === 'keydown') {
+          ev.preventDefault();
+        }
+        return true;
+      }
+
+      return true;
+    });
 
     terminal.onData((data) => {
       sendBinaryText(data);
