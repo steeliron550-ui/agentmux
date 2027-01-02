@@ -443,3 +443,87 @@ func TestHooksToSSEStream(t *testing.T) {
 		t.Fatalf("unexpected state_changed payload: %+v", payload)
 	}
 }
+
+func TestTreeProjection_And_SessionDerive(t *testing.T) {
+	env := setupTestEnv(t)
+
+	// Initial GET /api/tree returns the live root session from setupTestEnv
+	recTree := doAuthReq(t, env.handler, http.MethodGet, "/api/tree", env.token, nil)
+	if recTree.Code != http.StatusOK {
+		t.Fatalf("get tree status = %d, body=%s", recTree.Code, recTree.Body.String())
+	}
+	var tr tree.TreeResponse
+	if err := json.Unmarshal(recTree.Body.Bytes(), &tr); err != nil {
+		t.Fatalf("decode tree: %v", err)
+	}
+	if len(tr.Roots) != 1 || tr.Roots[0].TmuxSessionID != "$10" {
+		t.Fatalf("expected initial root $10, got %+v", tr.Roots)
+	}
+
+	// Derive AGY child with parent_av_session_id and inject_context (empty initial_task -> background prefill)
+	rec := doAuthReq(t, env.handler, http.MethodPost, "/api/sessions/derive", env.token, map[string]any{
+		"parent_av_session_id": "antigravity-cli:parent-1",
+		"project":              "agentmux",
+		"cwd":                  "/tmp/proj",
+		"agent_type":           "agy",
+		"profile_id":           "agy2",
+		"launch_mode":          "shell",
+		"inject_context":       true,
+		"context_prompt":       "前序会话 ID: parent-1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("derive status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var dResp deriveResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &dResp); err != nil {
+		t.Fatalf("decode derive: %v", err)
+	}
+	if dResp.PendingContinuationID == 0 {
+		t.Fatalf("expected non-zero pending_continuation_id for AGY child with parent")
+	}
+
+	// Verify prefill text sent in shell mode
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		env.tmux.mu.Lock()
+		n := len(env.tmux.sendLiteral)
+		env.tmux.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	env.tmux.mu.Lock()
+	if len(env.tmux.sendLiteral) == 0 || !strings.Contains(env.tmux.sendLiteral[0][1], "前序会话 ID: parent-1") {
+		t.Fatalf("expected prefill SendKeysLiteral, got %v", env.tmux.sendLiteral)
+	}
+	env.tmux.mu.Unlock()
+
+	// Derive standalone shell without parent_av_session_id -> skips pending_continuations
+	recShell := doAuthReq(t, env.handler, http.MethodPost, "/api/sessions/derive", env.token, map[string]any{
+		"project":    "agentmux",
+		"cwd":        "/tmp/proj",
+		"agent_type": "shell",
+	})
+	if recShell.Code != http.StatusOK {
+		t.Fatalf("derive shell status = %d, body=%s", recShell.Code, recShell.Body.String())
+	}
+	var shellResp deriveResponse
+	_ = json.Unmarshal(recShell.Body.Bytes(), &shellResp)
+	if shellResp.PendingContinuationID != 0 {
+		t.Fatalf("expected 0 pending_continuation_id for standalone shell, got %d", shellResp.PendingContinuationID)
+	}
+
+	// GET /api/tree?refresh=1 reflects newly derived live sessions
+	recRefresh := doAuthReq(t, env.handler, http.MethodGet, "/api/tree?refresh=1", env.token, nil)
+	if recRefresh.Code != http.StatusOK {
+		t.Fatalf("refresh tree status = %d, body=%s", recRefresh.Code, recRefresh.Body.String())
+	}
+	var trRefresh tree.TreeResponse
+	if err := json.Unmarshal(recRefresh.Body.Bytes(), &trRefresh); err != nil {
+		t.Fatalf("decode refreshed tree: %v", err)
+	}
+	if len(trRefresh.Roots) != 3 {
+		t.Fatalf("expected 3 live sessions in refreshed tree, got %d", len(trRefresh.Roots))
+	}
+}
