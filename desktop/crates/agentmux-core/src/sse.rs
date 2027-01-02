@@ -266,3 +266,86 @@ impl ReconnectBackoff {
         self.attempts
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_multiline_data_and_crlf_and_comments() {
+        let mut parser = SseParser::new();
+        let raw = concat!(
+            ": keep-alive comment\r\n",
+            "id: 42\r\n",
+            "event: state_changed\r\n",
+            "data: {\"node_key\":\"av:1\",",
+            "\r\n",
+            "data: \"state\":\"waiting_input\"}\r\n",
+            "\r\n"
+        );
+        let frames = parser.push_str(raw);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].event, "state_changed");
+        assert_eq!(frames[0].id.as_deref(), Some("42"));
+        assert_eq!(
+            frames[0].data,
+            "{\"node_key\":\"av:1\",\n\"state\":\"waiting_input\"}"
+        );
+    }
+
+    #[test]
+    fn handles_chunked_multibyte_utf8_boundaries() {
+        let mut parser = SseParser::new();
+        let payload = "event: state_changed\ndata: {\"node_key\":\"tmux:$1:1\",\"state\":\"waiting_input\",\"title\":\"中文标题 🚀\",\"should_notify\":true}\n\n";
+        let bytes = payload.as_bytes();
+        let mut collected = Vec::new();
+        // Feed 3 bytes at a time to split multi-byte UTF-8 characters across chunks.
+        for chunk in bytes.chunks(3) {
+            collected.extend(parser.push_bytes(chunk));
+        }
+        assert_eq!(collected.len(), 1);
+        let ev = parse_state_changed(&collected[0]).unwrap().unwrap();
+        assert_eq!(ev.title, "中文标题 🚀");
+        assert_eq!(ev.state, "waiting_input");
+        assert!(ev.should_notify);
+    }
+
+    #[test]
+    fn ignores_non_state_changed_frames() {
+        let mut parser = SseParser::new();
+        let frames = parser.push_str("event: heartbeat\ndata: {\"ts\":\"2026-12-11T00:00:00Z\"}\n\n");
+        assert_eq!(frames.len(), 1);
+        assert!(parse_state_changed(&frames[0]).unwrap().is_none());
+    }
+
+    #[test]
+    fn reconnect_backoff_doubles_and_caps_at_30s() {
+        let mut backoff = ReconnectBackoff::default();
+        assert_eq!(backoff.next_delay(), Duration::from_secs(1));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(2));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(4));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(8));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(16));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(30));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(30));
+        assert_eq!(backoff.attempts(), 7);
+
+        backoff.reset();
+        assert_eq!(backoff.attempts(), 0);
+        assert_eq!(backoff.next_delay(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn handles_one_byte_utf8_and_split_crlf_and_bom() {
+        let mut parser = SseParser::new();
+        let payload = "\u{FEFF}event: state_changed\r\ndata: {\"node_key\":\"tmux:$1:1\",\"state\":\"done\",\"title\":\"测试🚀\",\"should_notify\":true}\r\n\r\n";
+        let mut collected = Vec::new();
+        for b in payload.as_bytes() {
+            collected.extend(parser.push_bytes(&[*b]));
+        }
+        assert_eq!(collected.len(), 1);
+        let ev = parse_state_changed(&collected[0]).unwrap().unwrap();
+        assert_eq!(ev.title, "测试🚀");
+        assert_eq!(ev.state, "done");
+    }
+}
