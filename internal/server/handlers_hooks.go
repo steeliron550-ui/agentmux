@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,4 +37,75 @@ func (s *Server) handlePostHook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
+	if s.deps.StateMachine == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "state machine unavailable")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	rc := http.NewResponseController(w)
+	flush := func() {
+		if err := rc.Flush(); err != nil {
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+		}
+	}
+
+	_, ch, cancel := s.deps.StateMachine.Subscribe()
+	defer cancel()
+
+	// Build initial snapshot if Builder is available; degrade cleanly to states-only snapshot if not.
+	snapshot := map[string]any{
+		"states":       s.deps.StateMachine.SnapshotStates(),
+		"unread_count": s.deps.StateMachine.UnreadCount(),
+	}
+	if s.deps.Builder != nil {
+		if res, err := s.deps.Builder.Build(r.Context(), false); err == nil && res != nil && res.Tree != nil {
+			snapshot["tree"] = res.Tree
+			snapshot["states"] = s.deps.StateMachine.SnapshotStates()
+			snapshot["unread_count"] = res.Tree.UnreadCount
+		}
+	}
+	if err := writeSSEFrame(w, "snapshot", snapshot); err != nil {
+		return
+	}
+	flush()
+
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case evt, ok := <-ch:
+			if !ok {
+				return
+			}
+			if err := writeSSEFrame(w, evt.Event, evt.Data); err != nil {
+				return
+			}
+			flush()
+		}
+	}
+}
+
+func writeSSEFrame(w io.Writer, eventName string, data any) error {
+	payload, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	if eventName != "" {
+		if _, err := fmt.Fprintf(w, "event: %s\n", eventName); err != nil {
+			return err
+		}
+	}
+	_, err = fmt.Fprintf(w, "data: %s\n\n", payload)
+	return err
 }
