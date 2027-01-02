@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/steeliron550-ui/agentmux/internal/config"
+	"github.com/steeliron550-ui/agentmux/internal/provider"
+	"github.com/steeliron550-ui/agentmux/internal/store"
 	"github.com/steeliron550-ui/agentmux/internal/tmux"
 )
 
@@ -29,6 +31,163 @@ func (s *Server) handleGetTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res.Tree)
+}
+
+type deriveRequest struct {
+	ParentNodeKey     string `json:"parent_node_key"`
+	ParentAVSessionID string `json:"parent_av_session_id"`
+	Project           string `json:"project"`
+	CWD               string `json:"cwd"`
+	AgentType         string `json:"agent_type"`
+	ProfileID         string `json:"profile_id"`
+	LaunchMode        string `json:"launch_mode"`
+	Name              string `json:"name"`
+	InjectContext     bool   `json:"inject_context"`
+	ContextPrompt     string `json:"context_prompt"`
+	InitialTask       string `json:"initial_task"`
+}
+
+type deriveResponse struct {
+	NodeKey               string `json:"node_key"`
+	TmuxSessionID         string `json:"tmux_session_id"`
+	TmuxSessionName       string `json:"tmux_session_name"`
+	PendingContinuationID int64  `json:"pending_continuation_id,omitempty"`
+}
+
+func (s *Server) handleDeriveSession(w http.ResponseWriter, r *http.Request) {
+	var req deriveRequest
+	if err := decodeJSONBody(r, &req, 1<<20); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+	if s.deps.Tmux == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "tmux client unavailable")
+		return
+	}
+
+	ctx := r.Context()
+	agentType := strings.TrimSpace(req.AgentType)
+	if agentType == "" {
+		agentType = "agy"
+	}
+
+	launchMode := strings.TrimSpace(req.LaunchMode)
+	if launchMode == "" && s.deps.Store != nil {
+		if prefs, err := s.deps.Store.GetPreferences(ctx); err == nil {
+			launchMode = prefs.LaunchMode
+		}
+	}
+	if launchMode != "shell" {
+		launchMode = "direct"
+	}
+
+	profileID := strings.TrimSpace(req.ProfileID)
+	if profileID == "" && agentType == "agy" {
+		profileID = "agy"
+	} else if profileID == "" && agentType == "claude" {
+		profileID = "claude"
+	}
+
+	project := strings.TrimSpace(req.Project)
+	cwd := s.resolveCWD(req.CWD, project)
+	if project == "" && cwd != "" && s.deps.Projects != nil {
+		project, _ = s.deps.Projects.InferProject("", cwd, "")
+	}
+
+	var initialPrompt, prefillText string
+	task := strings.TrimSpace(req.InitialTask)
+	ctxPrompt := strings.TrimSpace(req.ContextPrompt)
+	if req.InjectContext && ctxPrompt == "" && req.ParentAVSessionID != "" && s.deps.Store != nil {
+		if prefs, err := s.deps.Store.GetPreferences(ctx); err == nil {
+			cid := extractRawCID(req.ParentAVSessionID)
+			ctxPrompt = strings.ReplaceAll(prefs.ContextPromptTemplate, "{{parent_cid}}", cid)
+		}
+	}
+	if task != "" {
+		if req.InjectContext && ctxPrompt != "" {
+			initialPrompt = ctxPrompt + "\n\n" + task
+		} else {
+			initialPrompt = task
+		}
+	} else if req.InjectContext && ctxPrompt != "" {
+		prefillText = ctxPrompt
+	}
+
+	var plan provider.LaunchPlan
+	if agentType != "shell" && agentType != "other" && s.deps.Registry != nil {
+		if prov, ok := s.deps.Registry.Get(agentType); ok {
+			var err error
+			plan, err = prov.BuildLaunchPlan(provider.LaunchRequest{
+				ProfileID:     profileID,
+				Mode:          launchMode,
+				InitialPrompt: initialPrompt,
+				PrefillText:   prefillText,
+			})
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+	}
+
+	sessionName, err := s.resolveNewSessionName(ctx, req.Name, project, agentType)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	sess, err := s.deps.Tmux.NewSession(ctx, tmux.NewSessionOpts{
+		Name:      sessionName,
+		CWD:       cwd,
+		CCProject: project,
+		Command:   plan.ShellCommand,
+	})
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("create tmux session: %v", err))
+		return
+	}
+
+	nodeKey := fmt.Sprintf("tmux:%s:%d", sess.ID, sess.CreatedAt)
+	var pendingID int64
+
+	parentAV := normalizeAVID(req.ParentAVSessionID)
+	if parentAV != "" && (agentType == "agy" || agentType == "claude") && s.deps.Store != nil {
+		id, err := s.deps.Store.UpsertPendingContinuation(ctx, store.PendingContinuation{
+			TmuxSessionID:     sess.ID,
+			TmuxSessionName:   sess.Name,
+			TmuxCreatedAt:     sess.CreatedAt,
+			AgentType:         agentType,
+			ProfileID:         profileID,
+			ParentAVSessionID: parentAV,
+			Status:            "pending",
+		})
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("save pending continuation: %v", err))
+			return
+		}
+		pendingID = id
+		if s.deps.Syncer != nil {
+			s.deps.Syncer.Trigger()
+		}
+	}
+
+	if plan.PrefillText != "" {
+		paneID := s.findSessionPaneID(ctx, sess.ID)
+		if paneID != "" {
+			go s.prefillWhenReady(sess.ID, paneID, agentType, launchMode, plan.PrefillText)
+		}
+	}
+
+	if s.deps.StateMachine != nil {
+		s.deps.StateMachine.BroadcastTreeUpdated("session_derived")
+	}
+
+	writeJSON(w, http.StatusOK, deriveResponse{
+		NodeKey:               nodeKey,
+		TmuxSessionID:         sess.ID,
+		TmuxSessionName:       sess.Name,
+		PendingContinuationID: pendingID,
+	})
 }
 
 func (s *Server) resolveCWD(reqCWD, project string) string {

@@ -57,6 +57,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/auth/check", s.handleAuthCheck)
 
 	s.mux.HandleFunc("GET /api/tree", s.handleGetTree)
+	s.mux.HandleFunc("POST /api/sessions/derive", s.handleDeriveSession)
 
 	s.mux.HandleFunc("POST /api/hooks/{agent}", s.handlePostHook)
 	s.mux.HandleFunc("GET /api/events", s.handleEventsSSE)
@@ -183,4 +184,12 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 
 func writeJSONError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func decodeJSONBody(r *http.Request, dst any, maxBytes int64) error {
+	if maxBytes <= 0 {
+		maxBytes = 1 << 20
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBytes))
+	return dec.Decode(dst)
 }
