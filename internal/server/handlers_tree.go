@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/steeliron550-ui/agentmux/internal/agentsview"
 	"github.com/steeliron550-ui/agentmux/internal/config"
 	"github.com/steeliron550-ui/agentmux/internal/provider"
 	"github.com/steeliron550-ui/agentmux/internal/store"
@@ -435,6 +436,103 @@ func (s *Server) handleKillSession(w http.ResponseWriter, r *http.Request) {
 		s.deps.StateMachine.BroadcastTreeUpdated("session_killed")
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handlePutContinuation(w http.ResponseWriter, r *http.Request) {
+	childKey := strings.TrimSpace(r.PathValue("childKey"))
+	if childKey == "" {
+		writeJSONError(w, http.StatusBadRequest, "child key is required")
+		return
+	}
+
+	var req struct {
+		PreviousSessionID string `json:"previous_session_id"`
+	}
+	if err := decodeJSONBody(r, &req, 64<<10); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+	prevAV := normalizeAVID(req.PreviousSessionID)
+	if prevAV == "" {
+		writeJSONError(w, http.StatusBadRequest, "previous_session_id is required")
+		return
+	}
+
+	ctx := r.Context()
+	resolved := s.resolveChildTarget(ctx, childKey)
+
+	if resolved.avID != "" && s.deps.AV != nil {
+		err := s.deps.AV.PutContinuation(ctx, resolved.avID, prevAV)
+		switch {
+		case err == nil:
+			if s.deps.Store != nil {
+				_ = s.deps.Store.DeletePendingContinuationByAVID(ctx, resolved.avID)
+				if resolved.tmuxID != "" {
+					_ = s.deps.Store.DeletePendingContinuationByTmux(ctx, resolved.tmuxID)
+				}
+			}
+			if s.deps.StateMachine != nil {
+				s.deps.StateMachine.BroadcastTreeUpdated("continuation_updated")
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"status": "synced"})
+			return
+
+		case agentsview.IsBadRequest(err):
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+
+		case agentsview.IsNotFound(err):
+			if resolved.hasLiveTmux && s.deps.Store != nil {
+				s.enqueuePendingContinuation(ctx, w, resolved, prevAV)
+				return
+			}
+			writeJSONError(w, http.StatusNotFound, err.Error())
+			return
+
+		default:
+			if resolved.hasLiveTmux && s.deps.Store != nil {
+				s.enqueuePendingContinuation(ctx, w, resolved, prevAV)
+				return
+			}
+			writeJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	}
+
+	if resolved.hasLiveTmux && s.deps.Store != nil {
+		s.enqueuePendingContinuation(ctx, w, resolved, prevAV)
+		return
+	}
+
+	writeJSONError(w, http.StatusNotFound, "session not found")
+}
+
+func (s *Server) enqueuePendingContinuation(ctx context.Context, w http.ResponseWriter, resolved childTargetInfo, prevAV string) {
+	id, err := s.deps.Store.UpsertPendingContinuation(ctx, store.PendingContinuation{
+		TmuxSessionID:     resolved.tmuxID,
+		TmuxSessionName:   resolved.tmuxName,
+		TmuxCreatedAt:     resolved.tmuxCreatedAt,
+		AgentType:         resolved.agentType,
+		ProfileID:         resolved.profileID,
+		ChildCID:          resolved.rawCID,
+		ChildAVSessionID:  resolved.avID,
+		ParentAVSessionID: prevAV,
+		Status:            "pending",
+	})
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if s.deps.Syncer != nil {
+		s.deps.Syncer.Trigger()
+	}
+	if s.deps.StateMachine != nil {
+		s.deps.StateMachine.BroadcastTreeUpdated("continuation_pending")
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status":                  "pending",
+		"pending_continuation_id": id,
+	})
 }
 
 type childTargetInfo struct {
