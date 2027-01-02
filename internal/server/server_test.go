@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -360,5 +361,85 @@ func TestAuthMiddleware_And_LoopbackHooks(t *testing.T) {
 		if elapsed > 50*time.Millisecond {
 			t.Fatalf("hook latency = %v, exceeded 50ms budget", elapsed)
 		}
+	}
+}
+
+func TestHooksToSSEStream(t *testing.T) {
+	env := setupTestEnv(t)
+
+	httpSrv := httptest.NewServer(env.handler)
+	defer httpSrv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Connect SSE via ?token= query param
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpSrv.URL+"/api/events?token="+env.token, nil)
+	if err != nil {
+		t.Fatalf("new sse request: %v", err)
+	}
+	resp, err := httpSrv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("connect sse: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("sse status = %d, want 200", resp.StatusCode)
+	}
+
+	reader := bufio.NewReader(resp.Body)
+	readEvent := func() (string, string) {
+		var evName, evData string
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				t.Fatalf("read sse line: %v", err)
+			}
+			line = strings.TrimRight(line, "\r\n")
+			if line == "" {
+				if evName != "" || evData != "" {
+					return evName, evData
+				}
+				continue
+			}
+			if strings.HasPrefix(line, "event: ") {
+				evName = strings.TrimPrefix(line, "event: ")
+			} else if strings.HasPrefix(line, "data: ") {
+				evData = strings.TrimPrefix(line, "data: ")
+			}
+		}
+	}
+
+	ev1, data1 := readEvent()
+	if ev1 != "snapshot" || !strings.Contains(data1, `"tree"`) {
+		t.Fatalf("first SSE event = (%q, %s), want snapshot", ev1, data1)
+	}
+
+	// Send hook via localhost directly on handler (or httpSrv which is 127.0.0.1)
+	hookReq, _ := http.NewRequest(http.MethodPost, httpSrv.URL+"/api/hooks/agy", strings.NewReader(`{
+		"hookEventName": "PreToolUse",
+		"conversationId": "cid-sse-1",
+		"toolCall": {"name": "ask_question", "args": {"question": "Deploy now?"}}
+	}`))
+	hookResp, err := httpSrv.Client().Do(hookReq)
+	if err != nil {
+		t.Fatalf("post hook: %v", err)
+	}
+	_ = hookResp.Body.Close()
+	if hookResp.StatusCode != http.StatusOK {
+		t.Fatalf("hook status = %d, want 200", hookResp.StatusCode)
+	}
+
+	ev2, data2 := readEvent()
+	if ev2 != "state_changed" {
+		t.Fatalf("second SSE event = %q, want state_changed (%s)", ev2, data2)
+	}
+	var payload state.StateChangedPayload
+	if err := json.Unmarshal([]byte(data2), &payload); err != nil {
+		t.Fatalf("unmarshal state_changed: %v", err)
+	}
+	if payload.State != state.StateWaitingInput || payload.Detail != "Deploy now?" || !payload.ShouldNotify {
+		t.Fatalf("unexpected state_changed payload: %+v", payload)
 	}
 }
