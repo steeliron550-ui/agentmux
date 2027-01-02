@@ -3,6 +3,9 @@ import {
   CSI_U_SHIFT_ENTER,
   CTRL_C_SEQ,
   decideCtrlC,
+  extractPastePayload,
+  formatUploadedPathForTerminal,
+  isCtrlV,
   isJumpUrgentShortcut,
   isShiftEnter,
   isTerminalPassthroughShortcut,
@@ -120,5 +123,44 @@ describe('terminalKeys', () => {
     expect(
       decideCtrlC({ ...ev, shiftKey: true }, false, ''),
     ).toEqual({ action: 'ignore' });
+  });
+
+  it('identifies Ctrl+V and extracts image or text from paste payload', () => {
+    expect(
+      isCtrlV({
+        key: 'v',
+        ctrlKey: true,
+        shiftKey: false,
+        altKey: false,
+        metaKey: false,
+      }),
+    ).toBe(true);
+
+    const mockFile = new File(['png-bytes'], 'clip.png', { type: 'image/png' });
+    const imagePaste = extractPastePayload({
+      items: [
+        {
+          type: 'image/png',
+          getAsFile: () => mockFile,
+        },
+      ],
+      getData: () => 'ignored text',
+    });
+    expect(imagePaste).toEqual({ kind: 'image', file: mockFile });
+
+    const textPaste = extractPastePayload({
+      items: [],
+      getData: (fmt) => (fmt === 'text/plain' ? 'ls -la' : ''),
+    });
+    expect(textPaste).toEqual({ kind: 'text', text: 'ls -la' });
+  });
+
+  it('formats uploaded image path safely for terminal insertion', () => {
+    expect(formatUploadedPathForTerminal('/home/user/.local/share/agentmux/uploads/clip-1.png')).toBe(
+      '/home/user/.local/share/agentmux/uploads/clip-1.png ',
+    );
+    expect(formatUploadedPathForTerminal('/tmp/my clip (1).png')).toBe(
+      "'/tmp/my clip (1).png' ",
+    );
   });
 });
