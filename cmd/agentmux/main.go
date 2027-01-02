@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/steeliron550-ui/agentmux/internal/agentsview"
@@ -101,14 +105,41 @@ func main() {
 		WebUI:               webui.Handler(),
 	})
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	sm.Start(ctx)
+	go sm.RunPoller(ctx, tmuxClient, func(c context.Context) ([]state.LiveSessionInfo, error) {
+		return builder.ScanLiveSessions(c)
+	})
+	go syncer.Start(ctx)
+
 	httpSrv := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	log.Printf("agentmux listening on http://%s (data_dir=%s)", cfg.ListenAddr, cfg.DataDir)
-	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("http server error: %v", err)
+	errCh := make(chan error, 1)
+	go func() {
+		log.Printf("agentmux listening on http://%s (data_dir=%s)", cfg.ListenAddr, cfg.DataDir)
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case <-ctx.Done():
+		log.Printf("shutting down agentmux...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("http shutdown error: %v", err)
+		}
+	case err := <-errCh:
+		if err != nil {
+			log.Fatalf("http server error: %v", err)
+		}
 	}
 }
