@@ -3,6 +3,7 @@
   import AuthGate from './lib/components/AuthGate.svelte';
   import DeriveModal from './lib/components/DeriveModal.svelte';
   import GhostCard from './lib/components/GhostCard.svelte';
+  import ReparentModal from './lib/components/ReparentModal.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
   import TerminalPane from './lib/components/TerminalPane.svelte';
   import TopStatusBar from './lib/components/TopStatusBar.svelte';
@@ -95,6 +96,10 @@
 
   {#if appStore.settingsModalOpen}
     <SettingsModal />
+  {/if}
+
+  {#if appStore.reparentTargetNode}
+    <ReparentModal childNode={appStore.reparentTargetNode} />
   {/if}
 
   {#if killConfirmNode}

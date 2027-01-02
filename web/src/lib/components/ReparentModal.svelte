@@ -5,7 +5,9 @@
   let { childNode }: { childNode: TreeNode } = $props();
 
   let selectedParentAvId = $state('');
+  let customParentAvId = $state('');
   let submitting = $state(false);
+  let errorText = $state('');
 
   const candidateParents = $derived.by(() =>
     flattenTree(appStore.tree.roots).filter(
@@ -15,13 +17,17 @@
 
   async function handleSubmit(e: Event): Promise<void> {
     e.preventDefault();
-    const targetId = selectedParentAvId.trim();
+    const targetId = (customParentAvId.trim() || selectedParentAvId).trim();
     if (!targetId) {
+      errorText = '请选择或输入目标父节点 AgentsView 会话 ID';
       return;
     }
     submitting = true;
+    errorText = '';
     try {
       await appStore.reparentNode(childNode, targetId);
+    } catch (err) {
+      errorText = err instanceof Error ? err.message : '设置父子关系失败';
     } finally {
       submitting = false;
     }
@@ -68,6 +74,19 @@
         {/each}
       </select>
     </div>
+
+    <div class="field">
+      <label for="reparent-custom">或手动输入父节点 AV Session ID (例如 antigravity-cli:...)</label>
+      <input
+        id="reparent-custom"
+        bind:value={customParentAvId}
+        placeholder="antigravity-cli:<uuid>"
+      />
+    </div>
+
+    {#if errorText}
+      <div class="error-box" role="alert">{errorText}</div>
+    {/if}
 
     <div class="modal-footer">
       <button
@@ -152,6 +171,7 @@
     color: var(--text-secondary);
   }
 
+  .field input,
   .field select {
     padding: 8px 10px;
     border-radius: 7px;
@@ -159,6 +179,15 @@
     background: var(--bg-input);
     color: var(--text-primary);
     font-size: 13px;
+  }
+
+  .error-box {
+    font-size: 12px;
+    color: #ff7b72;
+    background: rgba(248, 81, 73, 0.12);
+    border: 1px solid rgba(248, 81, 73, 0.35);
+    border-radius: 6px;
+    padding: 8px 10px;
   }
 
   .modal-footer {
