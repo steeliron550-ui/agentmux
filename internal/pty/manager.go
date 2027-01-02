@@ -160,3 +160,21 @@ func (m *Manager) defaultStarter(_ context.Context, tmuxID string, cols, rows ui
 		cmd:  cmd,
 	}, nil
 }
+
+func ClampTerminalSize(cols, rows int) (uint16, uint16) {
+	if cols <= 0 {
+		cols = 120
+	} else if cols < 10 {
+		cols = 10
+	} else if cols > 500 {
+		cols = 500
+	}
+	if rows <= 0 {
+		rows = 40
+	} else if rows < 5 {
+		rows = 5
+	} else if rows > 200 {
+		rows = 200
+	}
+	return uint16(cols), uint16(rows)
+}
