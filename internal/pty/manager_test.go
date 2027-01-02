@@ -486,3 +486,30 @@ func TestManager_RealTmuxNonDestructiveTerminate(t *testing.T) {
 		t.Fatalf("expected zero attached clients after Terminate, got %q", clients)
 	}
 }
+
+func TestClampTerminalSize(t *testing.T) {
+	cases := []struct {
+		name     string
+		inCols   int
+		inRows   int
+		wantCols uint16
+		wantRows uint16
+	}{
+		{name: "zero defaults", inCols: 0, inRows: 0, wantCols: 120, wantRows: 40},
+		{name: "negative defaults", inCols: -10, inRows: -3, wantCols: 120, wantRows: 40},
+		{name: "below minimum clamps up", inCols: 4, inRows: 2, wantCols: 10, wantRows: 5},
+		{name: "exact minimum boundary", inCols: 10, inRows: 5, wantCols: 10, wantRows: 5},
+		{name: "in-bounds unchanged", inCols: 132, inRows: 43, wantCols: 132, wantRows: 43},
+		{name: "exact maximum boundary", inCols: 500, inRows: 200, wantCols: 500, wantRows: 200},
+		{name: "above maximum clamps down", inCols: 999, inRows: 450, wantCols: 500, wantRows: 200},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotCols, gotRows := ClampTerminalSize(tc.inCols, tc.inRows)
+			if gotCols != tc.wantCols || gotRows != tc.wantRows {
+				t.Fatalf("ClampTerminalSize(%d, %d) = (%d, %d), want (%d, %d)",
+					tc.inCols, tc.inRows, gotCols, gotRows, tc.wantCols, tc.wantRows)
+			}
+		})
+	}
+}
