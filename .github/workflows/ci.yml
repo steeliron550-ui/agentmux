@@ -20,6 +20,8 @@ jobs:
         run: go vet ./...
       - name: Run go test with race detector
         run: go test -race ./...
+      - name: Build agentmux binary
+        run: go build -o agentmux ./cmd/agentmux
 
   web:
     name: Web Check, Test & Build
@@ -42,3 +44,20 @@ jobs:
         run: npm test
       - name: Production build
         run: npm run build
+
+  rust-core:
+    name: Rust Core (agentmux-core)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+      - name: Check agentmux-core
+        run: cargo check -p agentmux-core
+      - name: Test agentmux-core
+        run: cargo test -p agentmux-core
