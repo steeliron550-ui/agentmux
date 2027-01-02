@@ -56,6 +56,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/auth/check", s.handleAuthCheck)
 
+	s.mux.HandleFunc("POST /api/hooks/{agent}", s.handlePostHook)
+
 	s.mux.HandleFunc("/", s.handleFallback)
 }
 
