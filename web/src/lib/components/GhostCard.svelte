@@ -4,6 +4,8 @@
 
   let { node }: { node: TreeNode } = $props();
 
+  let reviving = $state(false);
+
   const parentNode = $derived.by(() => {
     const crumbs = appStore.breadcrumbs;
     if (crumbs.length >= 2) {
@@ -18,6 +20,15 @@
       return new Date(iso).toLocaleString();
     } catch {
       return iso;
+    }
+  }
+
+  async function handleRevive(): Promise<void> {
+    reviving = true;
+    try {
+      await appStore.reviveGhostNode(node);
+    } finally {
+      reviving = false;
     }
   }
 </script>
@@ -63,6 +74,51 @@
           前驱: {parentNode ? parentNode.title || parentNode.node_key : '无 (根节点)'} · 后继子节点: {node.children?.length ?? 0} 个
         </span>
       </div>
+    </div>
+
+    {#if node.children?.length}
+      <div class="children-summary">
+        <span class="meta-label">活跃子分支</span>
+        <div class="child-chips">
+          {#each node.children as child (child.node_key)}
+            <button
+              type="button"
+              class="child-chip"
+              onclick={() => void appStore.selectNode(child)}
+            >
+              {child.kind === 'live' ? '●' : '○'} {child.title || child.tmux_session_name || child.node_key}
+            </button>
+          {/each}
+        </div>
+      </div>
+    {/if}
+
+    <div class="ghost-actions">
+      <button
+        type="button"
+        class="btn primary"
+        onclick={() => appStore.openDeriveModal(node)}
+      >
+        + 从此节点分叉新子会话
+      </button>
+
+      <button
+        type="button"
+        class="btn revive"
+        disabled={reviving || !node.raw_cid}
+        onclick={handleRevive}
+      >
+        {reviving ? '正在复活...' : '一键复活终端'}
+      </button>
+
+      <button
+        type="button"
+        class="btn"
+        disabled={!node.av_session_id}
+        onclick={() => appStore.openInAgentsView(node)}
+      >
+        在 AgentsView 中打开完整记录 ↗
+      </button>
     </div>
   </div>
 </div>
@@ -159,5 +215,66 @@
     font-size: 12.5px;
     color: var(--text-primary);
     word-break: break-all;
+  }
+
+  .children-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .child-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .child-chip {
+    border: 1px solid var(--border-color);
+    background: var(--bg-chip);
+    color: var(--text-primary);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .child-chip:hover {
+    border-color: var(--accent);
+  }
+
+  .ghost-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding-top: 6px;
+  }
+
+  .btn {
+    border: 1px solid var(--border-color);
+    background: var(--bg-chip);
+    color: var(--text-primary);
+    border-radius: 8px;
+    padding: 9px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  .btn.revive {
+    background: #0f766e;
+    border-color: #0f766e;
+    color: #fff;
+  }
+
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
 </style>
