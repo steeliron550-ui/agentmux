@@ -1,20 +1,24 @@
 <script lang="ts">
+  import { onDestroy, onMount } from 'svelte';
   import TreeNodeItem from './TreeNodeItem.svelte';
   import { appStore } from '../stores/app.svelte';
-  import type { AgentTypeFilter } from '../types';
+  import type { AgentTypeFilter, TreeNode } from '../types';
 
   let {
     width = 310,
     collapsed = false,
     onToggleCollapse,
     onResizeWidth,
+    onRequestKill,
   }: {
     width?: number;
     collapsed?: boolean;
     onToggleCollapse: () => void;
     onResizeWidth: (w: number) => void;
+    onRequestKill: (node: TreeNode) => void;
   } = $props();
 
+  let openMenuKey = $state('');
   let collapsedDrawerOpen = $state(false);
   let resizing = $state(false);
 
@@ -24,6 +28,14 @@
     { id: 'claude', label: 'Claude' },
     { id: 'other', label: 'Shell及其他' },
   ];
+
+  function handleWindowClick(): void {
+    if (openMenuKey) openMenuKey = '';
+  }
+
+  function handleToggleMenu(nodeKey: string): void {
+    openMenuKey = openMenuKey === nodeKey ? '' : nodeKey;
+  }
 
   function startResize(e: MouseEvent): void {
     e.preventDefault();
@@ -40,6 +52,14 @@
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   }
+
+  onMount(() => {
+    window.addEventListener('click', handleWindowClick);
+  });
+
+  onDestroy(() => {
+    window.removeEventListener('click', handleWindowClick);
+  });
 </script>
 
 {#if collapsed}
@@ -131,7 +151,13 @@
         </div>
       {:else}
         {#each appStore.filteredRoots as root (root.node_key)}
-          <TreeNodeItem node={root} depth={0} />
+          <TreeNodeItem
+            node={root}
+            depth={0}
+            {openMenuKey}
+            onToggleMenu={handleToggleMenu}
+            {onRequestKill}
+          />
         {/each}
       {/if}
     </div>
