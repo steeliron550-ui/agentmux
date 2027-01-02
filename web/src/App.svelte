@@ -3,6 +3,7 @@
   import AuthGate from './lib/components/AuthGate.svelte';
   import DeriveModal from './lib/components/DeriveModal.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
+  import TerminalPane from './lib/components/TerminalPane.svelte';
   import TopStatusBar from './lib/components/TopStatusBar.svelte';
   import TreeSidebar from './lib/components/TreeSidebar.svelte';
   import { appStore } from './lib/stores/app.svelte';
@@ -63,7 +64,11 @@
         </div>
       {/if}
 
-      {#if appStore.selectedNode}
+      {#if appStore.selectedNode?.kind === 'live' && appStore.selectedTmuxSessionID}
+        {#key appStore.selectedTmuxSessionID}
+          <TerminalPane tmuxSessionId={appStore.selectedTmuxSessionID} />
+        {/key}
+      {:else if appStore.selectedNode}
         {@const activeNode = appStore.selectedNode}
         <div class="empty-focus">
           <section class="focus-card" aria-label="当前聚焦会话">
