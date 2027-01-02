@@ -2,25 +2,137 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/steeliron550-ui/agentmux/internal/provider"
 	"github.com/steeliron550-ui/agentmux/internal/state"
 	"github.com/steeliron550-ui/agentmux/internal/store"
+	"github.com/steeliron550-ui/agentmux/internal/tmux"
 	"github.com/steeliron550-ui/agentmux/internal/webui"
 )
+
+type mockTmux struct {
+	mu       sync.Mutex
+	nextID   int
+	sessions []tmux.Session
+	panes    []tmux.Pane
+	captures map[string]string
+
+	newCalls    []tmux.NewSessionOpts
+	renameCalls [][2]string
+	killCalls   []string
+	sendLiteral [][2]string
+}
+
+func newMockTmux() *mockTmux {
+	return &mockTmux{
+		nextID:   200,
+		captures: make(map[string]string),
+	}
+}
+
+func (m *mockTmux) Bin() string    { return "tmux" }
+func (m *mockTmux) Socket() string { return "" }
+
+func (m *mockTmux) ListSessions(_ context.Context) ([]tmux.Session, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]tmux.Session(nil), m.sessions...), nil
+}
+
+func (m *mockTmux) ListPanes(_ context.Context) ([]tmux.Pane, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]tmux.Pane(nil), m.panes...), nil
+}
+
+func (m *mockTmux) NewSession(_ context.Context, opts tmux.NewSessionOpts) (tmux.Session, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nextID++
+	id := fmt.Sprintf("$%d", m.nextID)
+	paneID := fmt.Sprintf("%%%d", m.nextID+100)
+	s := tmux.Session{
+		ID:         id,
+		Name:       opts.Name,
+		CreatedAt:  1700000000 + int64(m.nextID),
+		ActivityAt: 1700000000 + int64(m.nextID),
+		CCProject:  opts.CCProject,
+	}
+	m.sessions = append(m.sessions, s)
+	m.panes = append(m.panes, tmux.Pane{
+		SessionID:    id,
+		WindowID:     "@1",
+		WindowActive: true,
+		PaneID:       paneID,
+		PaneActive:   true,
+		Command:      "zsh",
+		PID:          0,
+		CWD:          opts.CWD,
+	})
+	m.captures[paneID] = "❯ "
+	m.newCalls = append(m.newCalls, opts)
+	return s, nil
+}
+
+func (m *mockTmux) RenameSession(_ context.Context, tmuxID, newName string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.renameCalls = append(m.renameCalls, [2]string{tmuxID, newName})
+	for i := range m.sessions {
+		if m.sessions[i].ID == tmuxID {
+			m.sessions[i].Name = newName
+		}
+	}
+	return nil
+}
+
+func (m *mockTmux) KillSession(_ context.Context, tmuxID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.killCalls = append(m.killCalls, tmuxID)
+	kept := m.sessions[:0]
+	for _, s := range m.sessions {
+		if s.ID != tmuxID {
+			kept = append(kept, s)
+		}
+	}
+	m.sessions = kept
+	return nil
+}
+
+func (m *mockTmux) SendKeysLiteral(_ context.Context, target, text string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sendLiteral = append(m.sendLiteral, [2]string{target, text})
+	return nil
+}
+
+func (m *mockTmux) SendKeys(_ context.Context, _ string, _ ...string) error { return nil }
+
+func (m *mockTmux) CapturePane(_ context.Context, paneID string, _ int) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.captures[paneID], nil
+}
+
+func (m *mockTmux) SetOption(_ context.Context, _, _, _ string) error { return nil }
 
 type testEnv struct {
 	srv     *Server
 	handler http.Handler
 	st      *store.Store
+	tmux    *mockTmux
 	sm      *state.Machine
 	dataDir string
 	token   string
@@ -35,6 +147,14 @@ func setupTestEnv(t *testing.T) *testEnv {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
+	mt := newMockTmux()
+	mt.sessions = []tmux.Session{
+		{ID: "$10", Name: "agentmux-1", CreatedAt: 1700000010, ActivityAt: 1700000010, CCProject: "agentmux"},
+	}
+	mt.panes = []tmux.Pane{
+		{SessionID: "$10", WindowID: "@1", WindowActive: true, PaneID: "%10", PaneActive: true, Command: "zsh", CWD: "/tmp/proj"},
+	}
+
 	reg := provider.NewRegistry(
 		provider.NewAGYProvider(provider.AGYOptions{MainDir: tmpDir, ProfilesDir: tmpDir, BinDir: tmpDir, ProcRoot: tmpDir}),
 		provider.NewClaudeProvider(tmpDir),
@@ -48,6 +168,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 		DataDir:             tmpDir,
 		AgentsViewPublicURL: "https://av.whrpc",
 		Store:               st,
+		Tmux:                mt,
 		Registry:            reg,
 		StateMachine:        sm,
 		WebUI:               webui.Handler(),
@@ -57,6 +178,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 		srv:     srv,
 		handler: srv.Handler(),
 		st:      st,
+		tmux:    mt,
 		sm:      sm,
 		dataDir: tmpDir,
 		token:   tok,
