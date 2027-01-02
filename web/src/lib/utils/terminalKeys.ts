@@ -80,3 +80,60 @@ export function decideCtrlC(ev: KeyLikeEvent, hasSelection: boolean, selectionTe
 export function isCtrlV(ev: KeyLikeEvent): boolean {
   return ev.ctrlKey && !ev.altKey && !ev.metaKey && ev.key.toLowerCase() === 'v';
 }
+
+export interface ClipboardDataLike {
+  items?: ArrayLike<{ type: string; getAsFile(): File | null }>;
+  files?: ArrayLike<File>;
+  getData?(format: string): string;
+}
+
+export interface PastePayload {
+  kind: 'image' | 'text' | 'empty';
+  file?: File;
+  text?: string;
+}
+
+/**
+ * Extracts either an image File or plain text from a DataTransfer / paste event.
+ */
+export function extractPastePayload(data: ClipboardDataLike | null | undefined): PastePayload {
+  if (!data) return { kind: 'empty' };
+
+  if (data.items) {
+    for (let i = 0; i < data.items.length; i++) {
+      const item = data.items[i];
+      if (item && item.type && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          return { kind: 'image', file };
+        }
+      }
+    }
+  }
+
+  if (data.files) {
+    for (let i = 0; i < data.files.length; i++) {
+      const file = data.files[i];
+      if (file && file.type && file.type.startsWith('image/')) {
+        return { kind: 'image', file };
+      }
+    }
+  }
+
+  const text = data.getData ? data.getData('text/plain') : '';
+  if (text) {
+    return { kind: 'text', text };
+  }
+  return { kind: 'empty' };
+}
+
+/**
+ * Quotes or formats an uploaded remote image path for terminal insertion.
+ */
+export function formatUploadedPathForTerminal(remotePath: string): string {
+  if (!remotePath) return '';
+  if (/[\s"'\\$`!()]/.test(remotePath)) {
+    return `'${remotePath.replace(/'/g, "'\\''")}' `;
+  }
+  return `${remotePath} `;
+}
