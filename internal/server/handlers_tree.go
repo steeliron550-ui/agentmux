@@ -346,6 +346,96 @@ func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) handleCollapseSession(w http.ResponseWriter, r *http.Request) {
+	tmuxID := r.PathValue("tmuxID")
+	if err := tmux.ValidateTmuxID(tmuxID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.deps.Tmux == nil || s.deps.Store == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "service unavailable")
+		return
+	}
+
+	ctx := r.Context()
+	sessions, err := s.deps.Tmux.ListSessions(ctx)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var target *tmux.Session
+	for i := range sessions {
+		if sessions[i].ID == tmuxID {
+			target = &sessions[i]
+			break
+		}
+	}
+	if target == nil {
+		writeJSONError(w, http.StatusNotFound, "tmux session not found")
+		return
+	}
+
+	if err := s.deps.Store.HideSession(ctx, store.HiddenSession{
+		TmuxSessionID:   target.ID,
+		TmuxCreatedAt:   target.CreatedAt,
+		TmuxSessionName: target.Name,
+	}); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if s.deps.StateMachine != nil {
+		s.deps.StateMachine.BroadcastTreeUpdated("session_collapsed")
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleRestoreSession(w http.ResponseWriter, r *http.Request) {
+	tmuxID := r.PathValue("tmuxID")
+	if err := tmux.ValidateTmuxID(tmuxID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.deps.Store == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "store unavailable")
+		return
+	}
+	if err := s.deps.Store.UnhideSession(r.Context(), tmuxID); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if s.deps.StateMachine != nil {
+		s.deps.StateMachine.BroadcastTreeUpdated("session_restored")
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleKillSession(w http.ResponseWriter, r *http.Request) {
+	tmuxID := r.PathValue("tmuxID")
+	if err := tmux.ValidateTmuxID(tmuxID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.deps.Tmux == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "tmux client unavailable")
+		return
+	}
+
+	ctx := r.Context()
+	if err := s.deps.Tmux.KillSession(ctx, tmuxID); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if s.deps.Store != nil {
+		_ = s.deps.Store.UnhideSession(ctx, tmuxID)
+		_ = s.deps.Store.DeletePendingContinuationByTmux(ctx, tmuxID)
+	}
+	if s.deps.StateMachine != nil {
+		s.deps.StateMachine.BroadcastTreeUpdated("session_killed")
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) resolveCWD(reqCWD, project string) string {
 	cwd := strings.TrimSpace(reqCWD)
 	if cwd != "" {
