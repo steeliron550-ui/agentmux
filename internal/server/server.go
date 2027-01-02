@@ -65,6 +65,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/sessions/{tmuxID}", s.handleKillSession)
 
 	s.mux.HandleFunc("PUT /api/continuations/{childKey}", s.handlePutContinuation)
+	s.mux.HandleFunc("DELETE /api/continuations/{avID}", s.handleDeleteContinuation)
 
 	s.mux.HandleFunc("POST /api/hooks/{agent}", s.handlePostHook)
 	s.mux.HandleFunc("GET /api/events", s.handleEventsSSE)

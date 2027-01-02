@@ -535,6 +535,44 @@ func (s *Server) enqueuePendingContinuation(ctx context.Context, w http.Response
 	})
 }
 
+func (s *Server) handleDeleteContinuation(w http.ResponseWriter, r *http.Request) {
+	targetKey := strings.TrimSpace(r.PathValue("avID"))
+	if targetKey == "" {
+		writeJSONError(w, http.StatusBadRequest, "id is required")
+		return
+	}
+
+	ctx := r.Context()
+	resolved := s.resolveChildTarget(ctx, targetKey)
+
+	if s.deps.Store != nil {
+		if resolved.tmuxID != "" {
+			_ = s.deps.Store.DeletePendingContinuationByTmux(ctx, resolved.tmuxID)
+		}
+		if resolved.avID != "" {
+			_ = s.deps.Store.DeletePendingContinuationByAVID(ctx, resolved.avID)
+		}
+	}
+
+	if resolved.avID != "" && s.deps.AV != nil {
+		if err := s.deps.AV.DeleteContinuation(ctx, resolved.avID); err != nil {
+			if agentsview.IsBadRequest(err) {
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if !agentsview.IsNotFound(err) {
+				writeJSONError(w, http.StatusBadGateway, err.Error())
+				return
+			}
+		}
+	}
+
+	if s.deps.StateMachine != nil {
+		s.deps.StateMachine.BroadcastTreeUpdated("continuation_deleted")
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 type childTargetInfo struct {
 	tmuxID        string
 	tmuxName      string
