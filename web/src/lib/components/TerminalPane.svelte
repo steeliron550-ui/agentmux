@@ -7,14 +7,25 @@
   import { WebglAddon } from '@xterm/addon-webgl';
   import '@xterm/xterm/css/xterm.css';
 
+  import { buildWsUrl, getStoredToken } from '../api';
   import { appStore } from '../stores/app.svelte';
+
+  let { tmuxSessionId }: { tmuxSessionId: string } = $props();
 
   let containerEl: HTMLDivElement | undefined = $state();
   let term: Terminal | null = null;
   let fitAddon: FitAddon | null = null;
   let webglAddon: WebglAddon | null = null;
+  let ws: WebSocket | null = null;
   let resizeObserver: ResizeObserver | null = null;
   let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
+  let destroyed = false;
+  let sessionEnded = false;
+  let reconnectAttempt = 0;
+
+  const textEncoder = new TextEncoder();
 
   const DARK_THEME: ITheme = {
     background: '#0d1117',
@@ -68,10 +79,21 @@
     return mode === 'light' ? LIGHT_THEME : DARK_THEME;
   }
 
+  function sendBinaryText(text: string): void {
+    if (!ws || ws.readyState !== WebSocket.OPEN || !text) return;
+    ws.send(textEncoder.encode(text));
+  }
+
+  function sendResize(cols: number, rows: number): void {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+  }
+
   function fitAndResize(): void {
     if (!term || !fitAddon) return;
     try {
       fitAddon.fit();
+      sendResize(term.cols, term.rows);
     } catch {
       // ignore fit errors during teardown
     }
@@ -82,6 +104,85 @@
     resizeTimer = setTimeout(() => {
       fitAndResize();
     }, 50);
+  }
+
+  function connectWebSocket(): void {
+    if (destroyed || !term || !tmuxSessionId) return;
+    const token = getStoredToken();
+    if (!token) {
+      appStore.wsStatus = 'disconnected';
+      return;
+    }
+
+    const url = buildWsUrl(tmuxSessionId, token, term.cols || 120, term.rows || 40);
+    appStore.wsStatus = reconnectAttempt > 0 ? 'reconnecting' : 'disconnected';
+
+    const socket = new WebSocket(url);
+    socket.binaryType = 'arraybuffer';
+    ws = socket;
+
+    socket.onopen = () => {
+      if (ws !== socket || destroyed) {
+        socket.close();
+        return;
+      }
+      reconnectAttempt = 0;
+      appStore.wsStatus = 'connected';
+      fitAndResize();
+      term?.focus();
+
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = setInterval(() => {
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: 'ping' }));
+        }
+      }, 25000);
+    };
+
+    socket.onmessage = (ev: MessageEvent) => {
+      if (ws !== socket || destroyed || !term) return;
+      if (ev.data instanceof ArrayBuffer) {
+        term.write(new Uint8Array(ev.data));
+        return;
+      }
+      if (typeof ev.data === 'string') {
+        try {
+          const msg = JSON.parse(ev.data) as { type?: string; reason?: string };
+          if (msg.type === 'closed') {
+            sessionEnded = true;
+            appStore.wsStatus = 'disconnected';
+            term.write(`\r\n\x1b[90m[agentmux] terminal closed (${msg.reason || 'ended'})\x1b[0m\r\n`);
+          }
+        } catch {
+          // ignore non-json text
+        }
+      }
+    };
+
+    socket.onerror = () => {
+      // onclose will handle reconnect
+    };
+
+    socket.onclose = () => {
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      if (ws === socket) {
+        ws = null;
+      }
+      if (destroyed || sessionEnded) {
+        appStore.wsStatus = 'disconnected';
+        return;
+      }
+      appStore.wsStatus = 'reconnecting';
+      const delay = Math.min(8000, 1000 * Math.pow(2, reconnectAttempt));
+      reconnectAttempt += 1;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        connectWebSocket();
+      }, delay);
+    };
   }
 
   onMount(() => {
@@ -129,11 +230,26 @@
       webglAddon = null;
     }
 
+    terminal.onData((data) => {
+      sendBinaryText(data);
+    });
+
+    terminal.onBinary((data) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const bytes = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i++) {
+        bytes[i] = data.charCodeAt(i) & 0xff;
+      }
+      ws.send(bytes);
+    });
+
     fit.fit();
     resizeObserver = new ResizeObserver(() => {
       scheduleResize();
     });
     resizeObserver.observe(containerEl);
+
+    connectWebSocket();
   });
 
   $effect(() => {
@@ -153,8 +269,19 @@
   });
 
   onDestroy(() => {
+    destroyed = true;
     if (resizeTimer) clearTimeout(resizeTimer);
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    if (pingTimer) clearInterval(pingTimer);
     resizeObserver?.disconnect();
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+      ws = null;
+    }
     try {
       webglAddon?.dispose();
     } catch {
@@ -162,6 +289,7 @@
     }
     term?.dispose();
     term = null;
+    appStore.wsStatus = 'disconnected';
   });
 </script>
 
