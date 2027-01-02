@@ -291,6 +291,61 @@ func (s *Server) handleReviveSession(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
+	tmuxID := r.PathValue("tmuxID")
+	if err := tmux.ValidateTmuxID(tmuxID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.deps.Tmux == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "tmux client unavailable")
+		return
+	}
+
+	var req struct {
+		Name string `json:"name"`
+		Full bool   `json:"full"`
+	}
+	if err := decodeJSONBody(r, &req, 64<<10); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+	newName := sanitizeTmuxName(req.Name)
+	if newName == "" {
+		writeJSONError(w, http.StatusBadRequest, "name cannot be empty")
+		return
+	}
+
+	ctx := r.Context()
+	if !req.Full {
+		sessions, err := s.deps.Tmux.ListSessions(ctx)
+		if err == nil {
+			for _, ts := range sessions {
+				if ts.ID == tmuxID {
+					proj := ts.CCProject
+					if proj == "" && s.deps.Projects != nil {
+						proj, _ = s.deps.Projects.InferProject(ts.CCProject, "", ts.Name)
+					}
+					if proj != "" && !strings.HasPrefix(newName, proj+"-") && newName != proj {
+						newName = sanitizeTmuxName(proj + "-" + newName)
+					}
+					break
+				}
+			}
+		}
+	}
+
+	if err := s.deps.Tmux.RenameSession(ctx, tmuxID, newName); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if s.deps.StateMachine != nil {
+		s.deps.StateMachine.BroadcastTreeUpdated("session_renamed")
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) resolveCWD(reqCWD, project string) string {
 	cwd := strings.TrimSpace(reqCWD)
 	if cwd != "" {
