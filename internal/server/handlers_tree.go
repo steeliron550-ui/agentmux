@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -434,6 +435,104 @@ func (s *Server) handleKillSession(w http.ResponseWriter, r *http.Request) {
 		s.deps.StateMachine.BroadcastTreeUpdated("session_killed")
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type childTargetInfo struct {
+	tmuxID        string
+	tmuxName      string
+	tmuxCreatedAt int64
+	avID          string
+	rawCID        string
+	agentType     string
+	profileID     string
+	hasLiveTmux   bool
+}
+
+func (s *Server) resolveChildTarget(ctx context.Context, key string) childTargetInfo {
+	var info childTargetInfo
+
+	switch {
+	case strings.HasPrefix(key, "av:"):
+		info.avID = strings.TrimPrefix(key, "av:")
+	case strings.HasPrefix(key, "tmux:"):
+		rest := strings.TrimPrefix(key, "tmux:")
+		parts := strings.SplitN(rest, ":", 2)
+		info.tmuxID = parts[0]
+		if len(parts) == 2 {
+			info.tmuxCreatedAt, _ = strconv.ParseInt(parts[1], 10, 64)
+		}
+	case strings.HasPrefix(key, "$"):
+		info.tmuxID = key
+	default:
+		info.avID = key
+	}
+
+	if s.deps.Tmux == nil {
+		return info
+	}
+
+	sessions, err := s.deps.Tmux.ListSessions(ctx)
+	if err != nil {
+		return info
+	}
+	panes, _ := s.deps.Tmux.ListPanes(ctx)
+
+	for _, ts := range sessions {
+		if info.tmuxID != "" && ts.ID == info.tmuxID {
+			info.hasLiveTmux = true
+			info.tmuxName = ts.Name
+			info.tmuxCreatedAt = ts.CreatedAt
+			s.inspectSessionIntoTarget(ts.ID, panes, &info)
+			return info
+		}
+	}
+
+	// If looked up by avID, inspect panes to see if it's currently live in tmux
+	if info.avID != "" {
+		for _, ts := range sessions {
+			var probe childTargetInfo
+			s.inspectSessionIntoTarget(ts.ID, panes, &probe)
+			if probe.avID == info.avID {
+				info.hasLiveTmux = true
+				info.tmuxID = ts.ID
+				info.tmuxName = ts.Name
+				info.tmuxCreatedAt = ts.CreatedAt
+				info.rawCID = probe.rawCID
+				info.agentType = probe.agentType
+				info.profileID = probe.profileID
+				return info
+			}
+		}
+	}
+
+	return info
+}
+
+func (s *Server) inspectSessionIntoTarget(tmuxID string, panes []tmux.Pane, info *childTargetInfo) {
+	info.agentType = "other"
+	if s.deps.Registry == nil {
+		return
+	}
+	for _, p := range panes {
+		if p.SessionID != tmuxID {
+			continue
+		}
+		det, err := s.deps.Registry.InspectPane(p.Command, p.PID, p.Title)
+		if err != nil || det == nil {
+			continue
+		}
+		if det.AgentType == "agy" || det.AgentType == "claude" {
+			info.agentType = det.AgentType
+			if det.Profile != nil {
+				info.profileID = det.Profile.ID
+			}
+			if det.AVSessionID != "" {
+				info.avID = det.AVSessionID
+				info.rawCID = det.RawCID
+			}
+			return
+		}
+	}
 }
 
 func (s *Server) resolveCWD(reqCWD, project string) string {
