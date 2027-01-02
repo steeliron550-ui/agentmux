@@ -527,3 +527,106 @@ func TestTreeProjection_And_SessionDerive(t *testing.T) {
 		t.Fatalf("expected 3 live sessions in refreshed tree, got %d", len(trRefresh.Roots))
 	}
 }
+
+func TestSessionLifecycle_Revive_Rename_Collapse_Kill(t *testing.T) {
+	env := setupTestEnv(t)
+
+	// Rename with project prefix convention (full=false) and unprefixed (full=true)
+	recRename := doAuthReq(t, env.handler, http.MethodPatch, "/api/sessions/$10/rename", env.token, map[string]any{
+		"name": "auth-fix",
+		"full": false,
+	})
+	if recRename.Code != http.StatusNoContent {
+		t.Fatalf("rename status = %d, body=%s", recRename.Code, recRename.Body.String())
+	}
+	env.tmux.mu.Lock()
+	lastRename := env.tmux.renameCalls[len(env.tmux.renameCalls)-1]
+	env.tmux.mu.Unlock()
+	if lastRename[1] != "agentmux-auth-fix" {
+		t.Fatalf("renamed to %q, want %q", lastRename[1], "agentmux-auth-fix")
+	}
+
+	recRenameFull := doAuthReq(t, env.handler, http.MethodPatch, "/api/sessions/$10/rename", env.token, map[string]any{
+		"name": "custom-root",
+		"full": true,
+	})
+	if recRenameFull.Code != http.StatusNoContent {
+		t.Fatalf("full rename status = %d, body=%s", recRenameFull.Code, recRenameFull.Body.String())
+	}
+	env.tmux.mu.Lock()
+	lastFullRename := env.tmux.renameCalls[len(env.tmux.renameCalls)-1]
+	env.tmux.mu.Unlock()
+	if lastFullRename[1] != "custom-root" {
+		t.Fatalf("full renamed to %q, want %q", lastFullRename[1], "custom-root")
+	}
+
+	// Collapse -> check tree -> Restore -> check tree
+	recCol := doAuthReq(t, env.handler, http.MethodPost, "/api/sessions/$10/collapse", env.token, nil)
+	if recCol.Code != http.StatusNoContent {
+		t.Fatalf("collapse status = %d", recCol.Code)
+	}
+	recTree := doAuthReq(t, env.handler, http.MethodGet, "/api/tree", env.token, nil)
+	if recTree.Code != http.StatusOK {
+		t.Fatalf("get collapsed tree status = %d", recTree.Code)
+	}
+	var tr tree.TreeResponse
+	if err := json.Unmarshal(recTree.Body.Bytes(), &tr); err != nil {
+		t.Fatalf("decode collapsed tree: %v", err)
+	}
+	if len(tr.Collapsed) != 1 || tr.Collapsed[0].TmuxSessionID != "$10" {
+		t.Fatalf("expected $10 in collapsed, got %+v", tr.Collapsed)
+	}
+
+	recRest := doAuthReq(t, env.handler, http.MethodPost, "/api/sessions/$10/restore", env.token, nil)
+	if recRest.Code != http.StatusNoContent {
+		t.Fatalf("restore status = %d", recRest.Code)
+	}
+	recTreeRestored := doAuthReq(t, env.handler, http.MethodGet, "/api/tree", env.token, nil)
+	if recTreeRestored.Code != http.StatusOK {
+		t.Fatalf("get restored tree status = %d", recTreeRestored.Code)
+	}
+	var trRestored tree.TreeResponse
+	if err := json.Unmarshal(recTreeRestored.Body.Bytes(), &trRestored); err != nil {
+		t.Fatalf("decode restored tree: %v", err)
+	}
+	if len(trRestored.Collapsed) != 0 || len(trRestored.Roots) != 1 || trRestored.Roots[0].TmuxSessionID != "$10" {
+		t.Fatalf("expected $10 restored to roots, got collapsed=%+v roots=%+v", trRestored.Collapsed, trRestored.Roots)
+	}
+
+	// Revive
+	recRev := doAuthReq(t, env.handler, http.MethodPost, "/api/sessions/revive", env.token, map[string]any{
+		"av_session_id": "antigravity-cli:dead-cid-9",
+		"raw_cid":       "dead-cid-9",
+		"profile_id":    "agy",
+		"cwd":           "/tmp/proj",
+		"project":       "agentmux",
+	})
+	if recRev.Code != http.StatusOK {
+		t.Fatalf("revive status = %d, body=%s", recRev.Code, recRev.Body.String())
+	}
+	var revResp reviveResponse
+	if err := json.Unmarshal(recRev.Body.Bytes(), &revResp); err != nil {
+		t.Fatalf("decode revive: %v", err)
+	}
+	if revResp.NodeKey != "av:antigravity-cli:dead-cid-9" || revResp.TmuxSessionID == "" {
+		t.Fatalf("unexpected revive response: %+v", revResp)
+	}
+	env.tmux.mu.Lock()
+	lastCmd := env.tmux.newCalls[len(env.tmux.newCalls)-1].Command
+	env.tmux.mu.Unlock()
+	if !strings.Contains(lastCmd, "--resume") || !strings.Contains(lastCmd, "dead-cid-9") {
+		t.Fatalf("revive command missing --resume dead-cid-9: %q", lastCmd)
+	}
+
+	// Kill
+	recKill := doAuthReq(t, env.handler, http.MethodDelete, "/api/sessions/$10", env.token, nil)
+	if recKill.Code != http.StatusNoContent {
+		t.Fatalf("kill status = %d", recKill.Code)
+	}
+	env.tmux.mu.Lock()
+	killed := append([]string(nil), env.tmux.killCalls...)
+	env.tmux.mu.Unlock()
+	if len(killed) != 1 || killed[0] != "$10" {
+		t.Fatalf("killCalls = %v, want [$10]", killed)
+	}
+}
