@@ -70,6 +70,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/preferences", s.handleGetPreferences)
 	s.mux.HandleFunc("PUT /api/preferences", s.handleUpdatePreferences)
 
+	s.mux.HandleFunc("POST /api/focus", s.handlePostFocus)
+	s.mux.HandleFunc("GET /api/jump-next", s.handleJumpNext)
 	s.mux.HandleFunc("POST /api/hooks/{agent}", s.handlePostHook)
 	s.mux.HandleFunc("GET /api/events", s.handleEventsSSE)
 
