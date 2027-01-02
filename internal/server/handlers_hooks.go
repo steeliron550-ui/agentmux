@@ -8,6 +8,40 @@ import (
 	"strings"
 )
 
+func (s *Server) handlePostFocus(w http.ResponseWriter, r *http.Request) {
+	if s.deps.StateMachine == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "state machine unavailable")
+		return
+	}
+	var req struct {
+		ClientID      string `json:"client_id"`
+		NodeKey       string `json:"node_key"`
+		TmuxSessionID string `json:"tmux_session_id"`
+	}
+	if err := decodeJSONBody(r, &req, 64<<10); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+	unread, curState := s.deps.StateMachine.SetFocus(r.Context(), req.ClientID, req.NodeKey, req.TmuxSessionID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"unread_count": unread,
+		"state":        curState,
+	})
+}
+
+func (s *Server) handleJumpNext(w http.ResponseWriter, _ *http.Request) {
+	if s.deps.StateMachine == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "state machine unavailable")
+		return
+	}
+	target := s.deps.StateMachine.JumpNext()
+	if target == nil {
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	writeJSON(w, http.StatusOK, target)
+}
+
 func (s *Server) handlePostHook(w http.ResponseWriter, r *http.Request) {
 	agent := strings.TrimSpace(r.PathValue("agent"))
 	if agent == "" || s.deps.Registry == nil {
