@@ -18,6 +18,7 @@ import (
 	"github.com/steeliron550-ui/agentmux/internal/agentsview"
 	"github.com/steeliron550-ui/agentmux/internal/config"
 	"github.com/steeliron550-ui/agentmux/internal/provider"
+	"github.com/steeliron550-ui/agentmux/internal/pty"
 	"github.com/steeliron550-ui/agentmux/internal/state"
 	"github.com/steeliron550-ui/agentmux/internal/store"
 	"github.com/steeliron550-ui/agentmux/internal/tmux"
@@ -194,6 +195,39 @@ func (m *mockAV) DeleteContinuation(_ context.Context, sessionID string) error {
 	return nil
 }
 
+type stubPTYSession struct {
+	readCh  chan []byte
+	closeCh chan struct{}
+	once    sync.Once
+}
+
+func newStubPTYSession() *stubPTYSession {
+	return &stubPTYSession{
+		readCh:  make(chan []byte, 4),
+		closeCh: make(chan struct{}),
+	}
+}
+
+func (s *stubPTYSession) Read(p []byte) (int, error) {
+	select {
+	case b, ok := <-s.readCh:
+		if !ok {
+			return 0, io.EOF
+		}
+		return copy(p, b), nil
+	case <-s.closeCh:
+		return 0, io.EOF
+	}
+}
+func (s *stubPTYSession) Write(p []byte) (int, error) { return len(p), nil }
+func (s *stubPTYSession) Resize(_, _ uint16) error    { return nil }
+func (s *stubPTYSession) Close() error {
+	s.once.Do(func() { close(s.closeCh) })
+	return nil
+}
+func (s *stubPTYSession) Wait() error      { return nil }
+func (s *stubPTYSession) Terminate() error { return s.Close() }
+
 type testEnv struct {
 	srv     *Server
 	handler http.Handler
@@ -203,6 +237,7 @@ type testEnv struct {
 	sm      *state.Machine
 	dataDir string
 	token   string
+	ptyStub *stubPTYSession
 }
 
 func setupTestEnv(t *testing.T) *testEnv {
@@ -241,6 +276,10 @@ func setupTestEnv(t *testing.T) *testEnv {
 	syncer := tree.NewContinuationSyncer(st, av, mt, reg, func(reason string) {
 		sm.BroadcastTreeUpdated(reason)
 	})
+	stubPTY := newStubPTYSession()
+	ptyMgr := pty.NewManagerWithStarter(func(_ context.Context, _ string, _, _ uint16) (pty.Session, error) {
+		return stubPTY, nil
+	})
 
 	const tok = "secret-test-token-123"
 	srv := New(Deps{
@@ -255,6 +294,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 		Builder:             builder,
 		Syncer:              syncer,
 		StateMachine:        sm,
+		PTYManager:          ptyMgr,
 		WebUI:               webui.Handler(),
 	})
 
@@ -267,6 +307,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 		sm:      sm,
 		dataDir: tmpDir,
 		token:   tok,
+		ptyStub: stubPTY,
 	}
 }
 
