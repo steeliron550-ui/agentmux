@@ -190,6 +190,107 @@ func (s *Server) handleDeriveSession(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type reviveRequest struct {
+	AVSessionID string `json:"av_session_id"`
+	RawCID      string `json:"raw_cid"`
+	ProfileID   string `json:"profile_id"`
+	CWD         string `json:"cwd"`
+	Project     string `json:"project"`
+	Name        string `json:"name"`
+}
+
+type reviveResponse struct {
+	TmuxSessionID   string `json:"tmux_session_id"`
+	TmuxSessionName string `json:"tmux_session_name"`
+	NodeKey         string `json:"node_key"`
+}
+
+func (s *Server) handleReviveSession(w http.ResponseWriter, r *http.Request) {
+	var req reviveRequest
+	if err := decodeJSONBody(r, &req, 1<<20); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+	if s.deps.Tmux == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "tmux client unavailable")
+		return
+	}
+
+	ctx := r.Context()
+	avID := normalizeAVID(req.AVSessionID)
+	rawCID := strings.TrimSpace(req.RawCID)
+	if rawCID == "" && avID != "" {
+		rawCID = extractRawCID(avID)
+	}
+	if rawCID == "" {
+		writeJSONError(w, http.StatusBadRequest, "raw_cid or av_session_id is required")
+		return
+	}
+
+	agentType := "agy"
+	if strings.HasPrefix(avID, "claude-code:") || req.ProfileID == "claude" {
+		agentType = "claude"
+	}
+	profileID := strings.TrimSpace(req.ProfileID)
+	if profileID == "" {
+		if agentType == "claude" {
+			profileID = "claude"
+		} else {
+			profileID = "agy"
+		}
+	}
+
+	var plan provider.LaunchPlan
+	if s.deps.Registry != nil {
+		if prov, ok := s.deps.Registry.Get(agentType); ok {
+			var err error
+			plan, err = prov.BuildLaunchPlan(provider.LaunchRequest{
+				ProfileID: profileID,
+				Mode:      "direct",
+				ResumeCID: rawCID,
+			})
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+	}
+
+	project := strings.TrimSpace(req.Project)
+	cwd := s.resolveCWD(req.CWD, project)
+	sessionName, err := s.resolveNewSessionName(ctx, req.Name, project, agentType)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	sess, err := s.deps.Tmux.NewSession(ctx, tmux.NewSessionOpts{
+		Name:      sessionName,
+		CWD:       cwd,
+		CCProject: project,
+		Command:   plan.ShellCommand,
+	})
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("revive tmux session: %v", err))
+		return
+	}
+
+	nodeKey := fmt.Sprintf("tmux:%s:%d", sess.ID, sess.CreatedAt)
+	if avID != "" {
+		nodeKey = "av:" + avID
+	}
+
+	if s.deps.StateMachine != nil {
+		s.deps.StateMachine.BroadcastTreeUpdated("session_revived")
+	}
+
+	writeJSON(w, http.StatusOK, reviveResponse{
+		TmuxSessionID:   sess.ID,
+		TmuxSessionName: sess.Name,
+		NodeKey:         nodeKey,
+	})
+}
+
 func (s *Server) resolveCWD(reqCWD, project string) string {
 	cwd := strings.TrimSpace(reqCWD)
 	if cwd != "" {
