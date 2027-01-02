@@ -1,8 +1,11 @@
 package server
 
 import (
+	"crypto/subtle"
 	"encoding/json"
+	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/steeliron550-ui/agentmux/internal/agentsview"
@@ -46,7 +49,7 @@ func New(deps Deps) *Server {
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return s.authMiddleware(s.mux)
 }
 
 func (s *Server) registerRoutes() {
@@ -75,6 +78,91 @@ func (s *Server) handleFallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.NotFound(w, r)
+}
+
+func (s *Server) authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+
+		if p == "/api/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if strings.HasPrefix(p, "/api/hooks/") {
+			if !isLoopbackRequest(r) {
+				writeJSONError(w, http.StatusForbidden, "forbidden: hooks accept loopback requests only")
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if strings.HasPrefix(p, "/api/") || p == "/api" || strings.HasPrefix(p, "/ws/") || p == "/ws" {
+			if !s.isAuthorized(r) {
+				writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) isAuthorized(r *http.Request) bool {
+	expected := s.deps.AuthToken
+	if expected == "" {
+		return false
+	}
+
+	provided := extractBearerToken(r.Header.Get("Authorization"))
+	if provided == "" && allowsQueryToken(r) {
+		provided = r.URL.Query().Get("token")
+	}
+	if provided == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
+}
+
+func allowsQueryToken(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	p := r.URL.Path
+	return p == "/api/events" || strings.HasPrefix(p, "/ws/pty/") || p == "/api/auth/check"
+}
+
+func extractBearerToken(header string) string {
+	if len(header) < 7 {
+		return ""
+	}
+	if !strings.EqualFold(header[:7], "Bearer ") {
+		return ""
+	}
+	return strings.TrimSpace(header[7:])
+}
+
+func isLoopbackRequest(r *http.Request) bool {
+	// Reject if any reverse-proxy forwarding headers exist (even if empty).
+	for _, h := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded"} {
+		if len(r.Header.Values(h)) > 0 {
+			return false
+		}
+	}
+
+	host := strings.TrimSpace(r.RemoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimPrefix(host, "[")
+	host = strings.TrimSuffix(host, "]")
+
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	return addr.Unmap().IsLoopback()
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
