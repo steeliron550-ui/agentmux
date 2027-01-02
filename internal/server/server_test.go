@@ -693,3 +693,84 @@ func TestContinuations_PutAndDelete_202_And_400(t *testing.T) {
 		t.Fatalf("expected 204 delete, got %d", recDel.Code)
 	}
 }
+
+func TestPreferences_Focus_And_JumpNext(t *testing.T) {
+	env := setupTestEnv(t)
+
+	// GET preferences returns preferences, profiles, projects, and agentsview_public_url
+	recPref := doAuthReq(t, env.handler, http.MethodGet, "/api/preferences", env.token, nil)
+	if recPref.Code != http.StatusOK {
+		t.Fatalf("GET preferences = %d", recPref.Code)
+	}
+	var prefResp map[string]any
+	if err := json.Unmarshal(recPref.Body.Bytes(), &prefResp); err != nil {
+		t.Fatalf("decode GET preferences: %v", err)
+	}
+	if prefResp["preferences"] == nil || prefResp["profiles"] == nil || prefResp["projects"] == nil ||
+		prefResp["agentsview_public_url"] != env.srv.deps.AgentsViewPublicURL {
+		t.Fatalf("preferences response missing fields: %s", recPref.Body.String())
+	}
+
+	// PUT preferences updates persisted values
+	recPut := doAuthReq(t, env.handler, http.MethodPut, "/api/preferences", env.token, map[string]any{
+		"theme":     "light",
+		"font_size": 16,
+	})
+	if recPut.Code != http.StatusOK || !strings.Contains(recPut.Body.String(), `"light"`) {
+		t.Fatalf("PUT preferences = %d %s", recPut.Code, recPut.Body.String())
+	}
+
+	// Initial jump-next with no urgent sessions returns empty JSON object
+	recEmptyJump := doAuthReq(t, env.handler, http.MethodGet, "/api/jump-next", env.token, nil)
+	if recEmptyJump.Code != http.StatusOK || strings.TrimSpace(recEmptyJump.Body.String()) != "{}" {
+		t.Fatalf("initial jump-next = %d %s, want 200 {}", recEmptyJump.Code, recEmptyJump.Body.String())
+	}
+
+	// Sync live sessions into state machine, trigger done and waiting_input via hooks, verify jump-next priority and focus clearing
+	env.sm.SyncLiveSessions([]state.LiveSessionInfo{
+		{NodeKey: "av:antigravity-cli:c1", TmuxSessionID: "$10", TmuxCreatedAt: 1700000010, AgentType: "agy", AVSessionID: "antigravity-cli:c1"},
+		{NodeKey: "av:antigravity-cli:c2", TmuxSessionID: "$11", TmuxCreatedAt: 1700000011, AgentType: "agy", AVSessionID: "antigravity-cli:c2"},
+	})
+	_ = env.sm.HandleHook(context.Background(), &provider.HookSignal{
+		AgentType:   "agy",
+		AVSessionID: "antigravity-cli:c1",
+		EventName:   "stop",
+	})
+
+	recJump := doAuthReq(t, env.handler, http.MethodGet, "/api/jump-next", env.token, nil)
+	if recJump.Code != http.StatusOK || !strings.Contains(recJump.Body.String(), `"done"`) {
+		t.Fatalf("jump-next = %d %s", recJump.Code, recJump.Body.String())
+	}
+
+	// waiting_input takes priority over done in jump-next
+	_ = env.sm.HandleHook(context.Background(), &provider.HookSignal{
+		AgentType:   "agy",
+		AVSessionID: "antigravity-cli:c2",
+		EventName:   "pre_tool",
+		ToolName:    "ask_question",
+		WaitingHint: true,
+	})
+	recJumpPri := doAuthReq(t, env.handler, http.MethodGet, "/api/jump-next", env.token, nil)
+	if recJumpPri.Code != http.StatusOK || !strings.Contains(recJumpPri.Body.String(), `"waiting_input"`) || !strings.Contains(recJumpPri.Body.String(), `"$11"`) {
+		t.Fatalf("jump-next priority = %d %s, want $11 waiting_input", recJumpPri.Code, recJumpPri.Body.String())
+	}
+
+	// Focusing waiting_input does not clear it; PTY Enter transitions it to working
+	recFocusWait := doAuthReq(t, env.handler, http.MethodPost, "/api/focus", env.token, map[string]any{
+		"client_id":       "web-1",
+		"tmux_session_id": "$11",
+	})
+	if recFocusWait.Code != http.StatusOK || !strings.Contains(recFocusWait.Body.String(), `"waiting_input"`) {
+		t.Fatalf("focus waiting_input = %d %s", recFocusWait.Code, recFocusWait.Body.String())
+	}
+	env.sm.HandlePTYInput("$11", []byte("y\r"))
+
+	// Focusing done session clears done -> idle
+	recFocus := doAuthReq(t, env.handler, http.MethodPost, "/api/focus", env.token, map[string]any{
+		"client_id":       "web-1",
+		"tmux_session_id": "$10",
+	})
+	if recFocus.Code != http.StatusOK || !strings.Contains(recFocus.Body.String(), `"idle"`) {
+		t.Fatalf("focus = %d %s", recFocus.Code, recFocus.Body.String())
+	}
+}
