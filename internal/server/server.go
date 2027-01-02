@@ -58,6 +58,7 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("GET /api/tree", s.handleGetTree)
 	s.mux.HandleFunc("POST /api/sessions/derive", s.handleDeriveSession)
+	s.mux.HandleFunc("POST /api/sessions/revive", s.handleReviveSession)
 
 	s.mux.HandleFunc("POST /api/hooks/{agent}", s.handlePostHook)
 	s.mux.HandleFunc("GET /api/events", s.handleEventsSSE)
