@@ -9,6 +9,7 @@ import {
   getStoredToken,
   killSession,
   postFocus,
+  renameSession,
   restoreSession,
   reviveSession,
   setContinuation,
@@ -372,6 +373,7 @@ export class AppStore {
   deriveParentNode = $state<TreeNode | null>(null);
   settingsModalOpen = $state<boolean>(false);
   reparentTargetNode = $state<TreeNode | null>(null);
+  renameTargetNode = $state<TreeNode | null>(null);
 
   // Pending focus target from URL (?focus= / #focus=) or Tauri notification click
   pendingFocusTarget = $state<string>('');
@@ -760,6 +762,14 @@ export class AppStore {
     }
     await this.refreshTree(true);
     this.showToast(`已销毁终端 ${node.tmux_session_name || node.title}`);
+  }
+
+  async renameNode(node: TreeNode, newName: string, full = false): Promise<void> {
+    if (!node.tmux_session_id) return;
+    await renameSession(node.tmux_session_id, newName, full);
+    this.renameTargetNode = null;
+    await this.refreshTree(true);
+    this.showToast('会话已重命名');
   }
 
   async reparentNode(child: TreeNode, previousSessionId: string): Promise<void> {
