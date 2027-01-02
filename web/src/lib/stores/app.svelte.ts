@@ -1,6 +1,7 @@
 import {
   buildEventsUrl,
   collapseSession,
+  deleteContinuation,
   deriveSession,
   fetchPreferences,
   fetchTree,
@@ -10,6 +11,7 @@ import {
   postFocus,
   restoreSession,
   reviveSession,
+  setContinuation,
   updatePreferences,
 } from '../api';
 import type {
@@ -369,6 +371,7 @@ export class AppStore {
   deriveModalOpen = $state<boolean>(false);
   deriveParentNode = $state<TreeNode | null>(null);
   settingsModalOpen = $state<boolean>(false);
+  reparentTargetNode = $state<TreeNode | null>(null);
 
   // Pending focus target from URL (?focus= / #focus=) or Tauri notification click
   pendingFocusTarget = $state<string>('');
@@ -757,6 +760,21 @@ export class AppStore {
     }
     await this.refreshTree(true);
     this.showToast(`已销毁终端 ${node.tmux_session_name || node.title}`);
+  }
+
+  async reparentNode(child: TreeNode, previousSessionId: string): Promise<void> {
+    const childKey = child.av_session_id || child.node_key;
+    await setContinuation(childKey, previousSessionId);
+    this.reparentTargetNode = null;
+    await this.refreshTree(true);
+    this.showToast('已更新父子关系');
+  }
+
+  async unparentNode(node: TreeNode): Promise<void> {
+    const key = node.av_session_id || node.node_key;
+    await deleteContinuation(key);
+    await this.refreshTree(true);
+    this.showToast('已解除父子关系');
   }
 
   async savePreferences(partial: Partial<Preferences>): Promise<void> {
