@@ -14,10 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/steeliron550-ui/agentmux/internal/agentsview"
+	"github.com/steeliron550-ui/agentmux/internal/config"
 	"github.com/steeliron550-ui/agentmux/internal/provider"
 	"github.com/steeliron550-ui/agentmux/internal/state"
 	"github.com/steeliron550-ui/agentmux/internal/store"
 	"github.com/steeliron550-ui/agentmux/internal/tmux"
+	"github.com/steeliron550-ui/agentmux/internal/tree"
 	"github.com/steeliron550-ui/agentmux/internal/webui"
 )
 
@@ -128,11 +131,74 @@ func (m *mockTmux) CapturePane(_ context.Context, paneID string, _ int) (string,
 
 func (m *mockTmux) SetOption(_ context.Context, _, _, _ string) error { return nil }
 
+type mockAV struct {
+	mu            sync.Mutex
+	sessions      map[string]agentsview.Session
+	continuations []agentsview.Continuation
+	putErr        error
+	putCalls      [][2]string
+	delCalls      []string
+}
+
+func newMockAV() *mockAV {
+	return &mockAV{
+		sessions: make(map[string]agentsview.Session),
+	}
+}
+
+func (m *mockAV) InvalidateCache() {}
+
+func (m *mockAV) GetSessionsByIDs(_ context.Context, ids []string) ([]agentsview.Session, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []agentsview.Session
+	for _, id := range ids {
+		if s, ok := m.sessions[id]; ok {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+func (m *mockAV) GetSession(_ context.Context, id string) (*agentsview.Session, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.sessions[id]; ok {
+		cp := s
+		return &cp, nil
+	}
+	return nil, &agentsview.APIError{StatusCode: 404, Message: "not found"}
+}
+
+func (m *mockAV) GetContinuations(_ context.Context) ([]agentsview.Continuation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]agentsview.Continuation(nil), m.continuations...), nil
+}
+
+func (m *mockAV) PutContinuation(_ context.Context, sessionID, previousSessionID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.putCalls = append(m.putCalls, [2]string{sessionID, previousSessionID})
+	if m.putErr != nil {
+		return m.putErr
+	}
+	return nil
+}
+
+func (m *mockAV) DeleteContinuation(_ context.Context, sessionID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.delCalls = append(m.delCalls, sessionID)
+	return nil
+}
+
 type testEnv struct {
 	srv     *Server
 	handler http.Handler
 	st      *store.Store
 	tmux    *mockTmux
+	av      *mockAV
 	sm      *state.Machine
 	dataDir string
 	token   string
@@ -155,12 +221,25 @@ func setupTestEnv(t *testing.T) *testEnv {
 		{SessionID: "$10", WindowID: "@1", WindowActive: true, PaneID: "%10", PaneActive: true, Command: "zsh", CWD: "/tmp/proj"},
 	}
 
+	av := newMockAV()
 	reg := provider.NewRegistry(
 		provider.NewAGYProvider(provider.AGYOptions{MainDir: tmpDir, ProfilesDir: tmpDir, BinDir: tmpDir, ProcRoot: tmpDir}),
 		provider.NewClaudeProvider(tmpDir),
 	)
+	proj := &config.ProjectRegistry{
+		Projects: []config.ProjectInfo{
+			{Name: "agentmux", Path: "/tmp/proj", ExpandedPath: "/tmp/proj", Color: "#1565C0"},
+		},
+		ByName: map[string]config.ProjectInfo{
+			"agentmux": {Name: "agentmux", Path: "/tmp/proj", ExpandedPath: "/tmp/proj", Color: "#1565C0"},
+		},
+	}
 
 	sm := state.NewMachine(st)
+	builder := tree.NewBuilder(mt, av, st, reg, proj, sm)
+	syncer := tree.NewContinuationSyncer(st, av, mt, reg, func(reason string) {
+		sm.BroadcastTreeUpdated(reason)
+	})
 
 	const tok = "secret-test-token-123"
 	srv := New(Deps{
@@ -169,7 +248,11 @@ func setupTestEnv(t *testing.T) *testEnv {
 		AgentsViewPublicURL: "https://av.whrpc",
 		Store:               st,
 		Tmux:                mt,
+		AV:                  av,
 		Registry:            reg,
+		Projects:            proj,
+		Builder:             builder,
+		Syncer:              syncer,
 		StateMachine:        sm,
 		WebUI:               webui.Handler(),
 	})
@@ -179,6 +262,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 		handler: srv.Handler(),
 		st:      st,
 		tmux:    mt,
+		av:      av,
 		sm:      sm,
 		dataDir: tmpDir,
 		token:   tok,
