@@ -183,3 +183,102 @@ pub fn allowed_remote_origin(remote_url: &str) -> Result<String, ConfigError> {
         None => Ok(format!("{}://{}/*", url.scheme(), host)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn normalize_url_appends_trailing_slash_without_doubling_term() {
+        assert_eq!(
+            normalize_remote_url("https://av.whrpc/term").unwrap(),
+            "https://av.whrpc/term/"
+        );
+        assert_eq!(
+            normalize_remote_url("https://av.whrpc/term/").unwrap(),
+            "https://av.whrpc/term/"
+        );
+        assert_eq!(
+            normalize_remote_url("  http://127.0.0.1:22180  ").unwrap(),
+            "http://127.0.0.1:22180/"
+        );
+        assert_eq!(
+            normalize_remote_url("https://av.whrpc/term?token=abc#frag").unwrap(),
+            "https://av.whrpc/term/"
+        );
+        assert_eq!(
+            normalize_remote_url("https://av.whrpc/term/subpath?foo=1&bar=2#sec").unwrap(),
+            "https://av.whrpc/term/subpath/"
+        );
+        assert_eq!(
+            normalize_remote_url("").unwrap(),
+            "https://av.whrpc/term/"
+        );
+    }
+
+    #[test]
+    fn normalize_url_rejects_invalid_schemes() {
+        assert!(normalize_remote_url("ftp://av.whrpc/term").is_err());
+        assert!(normalize_remote_url("not-a-url").is_err());
+        assert!(normalize_remote_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn sse_events_url_builds_clean_path_and_optional_token() {
+        let no_token = sse_events_url("https://av.whrpc/term", None).unwrap();
+        assert_eq!(no_token.as_str(), "https://av.whrpc/term/api/events");
+
+        let with_token = sse_events_url("https://av.whrpc/term/", Some("tok-123")).unwrap();
+        assert_eq!(
+            with_token.as_str(),
+            "https://av.whrpc/term/api/events?token=tok-123"
+        );
+
+        let root_url = sse_events_url("http://127.0.0.1:22180", Some("abc")).unwrap();
+        assert_eq!(
+            root_url.as_str(),
+            "http://127.0.0.1:22180/api/events?token=abc"
+        );
+    }
+
+    #[test]
+    fn allowed_origin_formats_wildcard_pattern() {
+        assert_eq!(
+            allowed_remote_origin("https://av.whrpc/term/").unwrap(),
+            "https://av.whrpc/*"
+        );
+        assert_eq!(
+            allowed_remote_origin("http://127.0.0.1:22180").unwrap(),
+            "http://127.0.0.1:22180/*"
+        );
+    }
+
+    #[test]
+    fn config_roundtrip_persists_and_normalizes() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("agentmux").join("desktop.toml");
+
+        // Missing file yields defaults.
+        let initial = load_from_path(&path).unwrap();
+        assert_eq!(initial, DesktopConfig::default());
+
+        let cfg = DesktopConfig {
+            remote_url: "https://av.whrpc/term".to_string(),
+            auth_token: "  secret-token  ".to_string(),
+            ca_cert_path: Some("  /etc/ssl/lan.crt  ".to_string()),
+            notify_on_waiting: true,
+            notify_on_done: false,
+            flash_taskbar: true,
+            close_to_tray: false,
+        };
+        save_to_path(&path, &cfg).unwrap();
+
+        let loaded = load_from_path(&path).unwrap();
+        assert_eq!(loaded.remote_url, "https://av.whrpc/term/");
+        assert_eq!(loaded.auth_token, "secret-token");
+        assert_eq!(loaded.ca_cert_path.as_deref(), Some("/etc/ssl/lan.crt"));
+        assert!(!loaded.notify_on_done);
+        assert!(!loaded.close_to_tray);
+    }
+}
