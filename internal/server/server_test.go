@@ -630,3 +630,66 @@ func TestSessionLifecycle_Revive_Rename_Collapse_Kill(t *testing.T) {
 		t.Fatalf("killCalls = %v, want [$10]", killed)
 	}
 }
+
+func TestContinuations_PutAndDelete_202_And_400(t *testing.T) {
+	env := setupTestEnv(t)
+
+	// Case 1: Live tmux session without av_session_id yet -> 202 Accepted (pending_continuations)
+	recPending := doAuthReq(t, env.handler, http.MethodPut, "/api/continuations/tmux:$10:1700000010", env.token, map[string]string{
+		"previous_session_id": "antigravity-cli:parent-a",
+	})
+	if recPending.Code != http.StatusAccepted {
+		t.Fatalf("PUT live tmux without AV ID status = %d, want 202 (%s)", recPending.Code, recPending.Body.String())
+	}
+
+	// Case 2: Live tmux session with AV ID where AV returns 404 -> 202 Accepted (pending)
+	const liveCID = "deadbeef-1234-5678-9abc-def012345678"
+	env.tmux.mu.Lock()
+	env.tmux.sessions = append(env.tmux.sessions, tmux.Session{
+		ID: "$11", Name: "agentmux-2", CreatedAt: 1700000011, CCProject: "agentmux",
+	})
+	env.tmux.panes = append(env.tmux.panes, tmux.Pane{
+		SessionID: "$11", WindowID: "@2", WindowActive: true, PaneID: "%11", PaneActive: true,
+		Command: "agy", Title: "--conversation=" + liveCID, CWD: "/tmp/proj",
+	})
+	env.tmux.mu.Unlock()
+	env.av.putErr = &agentsview.APIError{StatusCode: 404, Message: "session not ingested yet"}
+	rec404Live := doAuthReq(t, env.handler, http.MethodPut, "/api/continuations/antigravity-cli:"+liveCID, env.token, map[string]string{
+		"previous_session_id": "antigravity-cli:parent-a",
+	})
+	if rec404Live.Code != http.StatusAccepted {
+		t.Fatalf("PUT live session with AV 404 = %d, want 202 (%s)", rec404Live.Code, rec404Live.Body.String())
+	}
+
+	// Case 3: Ghost session (not in tmux) where AV returns 404 -> 404 Not Found
+	rec404Ghost := doAuthReq(t, env.handler, http.MethodPut, "/api/continuations/antigravity-cli:ghost-missing", env.token, map[string]string{
+		"previous_session_id": "antigravity-cli:parent-a",
+	})
+	if rec404Ghost.Code != http.StatusNotFound {
+		t.Fatalf("PUT ghost with AV 404 = %d, want 404 (%s)", rec404Ghost.Code, rec404Ghost.Body.String())
+	}
+
+	// Case 4: AV returns 400 (cycle / native parent) -> surface 400 clearly
+	env.av.putErr = &agentsview.APIError{StatusCode: 400, Message: "cycle detected"}
+	rec400 := doAuthReq(t, env.handler, http.MethodPut, "/api/continuations/antigravity-cli:child-1", env.token, map[string]string{
+		"previous_session_id": "antigravity-cli:parent-1",
+	})
+	if rec400.Code != http.StatusBadRequest || !strings.Contains(rec400.Body.String(), "cycle detected") {
+		t.Fatalf("expected 400 with cycle detected, got %d %s", rec400.Code, rec400.Body.String())
+	}
+
+	// Case 3: AV returns 200 -> synced
+	env.av.putErr = nil
+	rec200 := doAuthReq(t, env.handler, http.MethodPut, "/api/continuations/antigravity-cli:child-1", env.token, map[string]string{
+		"previous_session_id": "antigravity-cli:parent-1",
+	})
+	if rec200.Code != http.StatusOK {
+		t.Fatalf("expected 200 synced, got %d %s", rec200.Code, rec200.Body.String())
+	}
+
+	// Delete continuation
+	recDel := doAuthReq(t, env.handler, http.MethodDelete, "/api/continuations/antigravity-cli:child-1", env.token, nil)
+	if recDel.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 delete, got %d", recDel.Code)
+	}
+}
