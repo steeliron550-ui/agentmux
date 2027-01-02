@@ -6,9 +6,15 @@
   let {
     node,
     depth = 0,
+    openMenuKey = '',
+    onToggleMenu,
+    onRequestKill,
   }: {
     node: TreeNode;
     depth?: number;
+    openMenuKey?: string;
+    onToggleMenu: (nodeKey: string) => void;
+    onRequestKill: (node: TreeNode) => void;
   } = $props();
 
   let expanded = $state(true);
@@ -21,6 +27,7 @@
   );
 
   const hasChildren = $derived((node.children?.length ?? 0) > 0);
+  const menuOpen = $derived(openMenuKey === node.node_key);
 
   function badgeColor(n: TreeNode): string {
     if (n.profile_color) return n.profile_color;
@@ -57,6 +64,22 @@
   function handleSelect(): void {
     void appStore.selectNode(node);
   }
+
+  function handleContextMenu(e: MouseEvent): void {
+    e.preventDefault();
+    e.stopPropagation();
+    onToggleMenu(node.node_key);
+  }
+
+  function handleMenuButton(e: MouseEvent): void {
+    e.stopPropagation();
+    onToggleMenu(node.node_key);
+  }
+
+  function runAction(fn: () => void): void {
+    onToggleMenu('');
+    fn();
+  }
 </script>
 
 <div class="tree-branch">
@@ -69,6 +92,7 @@
     class:done={node.kind === 'live' && (node.state === 'done' || node.unread_done)}
     style="padding-left: {8 + depth * 14}px"
     onclick={handleSelect}
+    oncontextmenu={handleContextMenu}
     role="treeitem"
     aria-selected={isSelected}
     tabindex="0"
@@ -138,6 +162,108 @@
         {node.project}
       </span>
     {/if}
+
+    <div class="row-actions">
+      <button
+        type="button"
+        class="quick-btn"
+        title="+ 续接 / 分叉子会话"
+        onclick={(e) => {
+          e.stopPropagation();
+          appStore.openDeriveModal(node);
+        }}
+      >
+        +
+      </button>
+      <button
+        type="button"
+        class="quick-btn"
+        title="更多操作"
+        aria-expanded={menuOpen}
+        onclick={handleMenuButton}
+      >
+        ⋯
+      </button>
+    </div>
+
+    {#if menuOpen}
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <div class="node-menu" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          class="menu-item"
+          onclick={() => runAction(() => appStore.openDeriveModal(node))}
+        >
+          + 续接 / 分叉子会话
+        </button>
+
+        {#if node.kind === 'ghost' && node.raw_cid}
+          <button
+            type="button"
+            class="menu-item"
+            onclick={() => runAction(() => void appStore.reviveGhostNode(node))}
+          >
+            一键复活终端
+          </button>
+        {/if}
+
+        <button
+          type="button"
+          class="menu-item"
+          onclick={() => runAction(() => (appStore.reparentTargetNode = node))}
+        >
+          设为某节点的子会话...
+        </button>
+
+        {#if node.parent_node_key || node.pending_sync}
+          <button
+            type="button"
+            class="menu-item"
+            onclick={() => runAction(() => void appStore.unparentNode(node))}
+          >
+            解除父子关系
+          </button>
+        {/if}
+
+        {#if node.kind === 'live' && node.tmux_session_id}
+          <button
+            type="button"
+            class="menu-item"
+            onclick={() => runAction(() => (appStore.renameTargetNode = node))}
+          >
+            重命名会话...
+          </button>
+        {/if}
+
+        {#if node.av_session_id}
+          <button
+            type="button"
+            class="menu-item"
+            onclick={() => runAction(() => appStore.openInAgentsView(node))}
+          >
+            在 AgentsView 中查看 ↗
+          </button>
+        {/if}
+
+        {#if node.kind === 'live' && node.tmux_session_id}
+          <div class="menu-sep"></div>
+          <button
+            type="button"
+            class="menu-item"
+            onclick={() => runAction(() => void appStore.collapseNode(node))}
+          >
+            收起 / 归档
+          </button>
+          <button
+            type="button"
+            class="menu-item danger"
+            onclick={() => runAction(() => onRequestKill(node))}
+          >
+            销毁终端 (Kill)
+          </button>
+        {/if}
+      </div>
+    {/if}
   </div>
 
   {#if hasChildren && expanded}
@@ -146,6 +272,9 @@
         <TreeNodeItem
           node={child}
           depth={depth + 1}
+          {openMenuKey}
+          {onToggleMenu}
+          {onRequestKill}
         />
       {/each}
     </div>
@@ -358,5 +487,80 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     flex-shrink: 0;
+  }
+
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    opacity: 0;
+    transition: opacity 0.1s ease;
+    flex-shrink: 0;
+  }
+
+  .tree-row:hover .row-actions,
+  .tree-row.selected .row-actions,
+  .row-actions:focus-within {
+    opacity: 1;
+  }
+
+  .quick-btn {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 13px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .quick-btn:hover {
+    background: var(--bg-chip);
+    color: var(--text-primary);
+  }
+
+  .node-menu {
+    position: absolute;
+    right: 8px;
+    top: 28px;
+    z-index: 60;
+    min-width: 185px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .menu-item {
+    text-align: left;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 12.5px;
+    padding: 6px 10px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+
+  .menu-item:hover {
+    background: var(--bg-hover);
+  }
+
+  .menu-item.danger {
+    color: #f87171;
+  }
+
+  .menu-sep {
+    height: 1px;
+    background: var(--border-color);
+    margin: 4px 0;
   }
 </style>
