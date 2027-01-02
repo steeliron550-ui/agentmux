@@ -7,14 +7,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/steeliron550-ui/agentmux/internal/agentsview"
 	"github.com/steeliron550-ui/agentmux/internal/config"
 	"github.com/steeliron550-ui/agentmux/internal/provider"
@@ -814,4 +817,73 @@ func TestPreferences_Focus_And_JumpNext(t *testing.T) {
 	if recFocus.Code != http.StatusOK || !strings.Contains(recFocus.Body.String(), `"idle"`) {
 		t.Fatalf("focus = %d %s", recFocus.Code, recFocus.Body.String())
 	}
+}
+
+func TestUploadImage_And_PTYWebSocketAuth(t *testing.T) {
+	env := setupTestEnv(t)
+
+	// Multipart image upload (PNG magic bytes)
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, _ := mw.CreateFormFile("file", "clip.png")
+	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	_, _ = fw.Write(pngBytes)
+	_ = mw.Close()
+
+	reqUp := httptest.NewRequest(http.MethodPost, "/api/uploads/image", &body)
+	reqUp.Header.Set("Authorization", "Bearer "+env.token)
+	reqUp.Header.Set("Content-Type", mw.FormDataContentType())
+	recUp := httptest.NewRecorder()
+	env.handler.ServeHTTP(recUp, reqUp)
+	if recUp.Code != http.StatusOK {
+		t.Fatalf("upload image = %d %s", recUp.Code, recUp.Body.String())
+	}
+	var upResp struct {
+		Path string `json:"path"`
+	}
+	_ = json.Unmarshal(recUp.Body.Bytes(), &upResp)
+	if !strings.HasPrefix(upResp.Path, filepath.Join(env.dataDir, "uploads")) || !strings.HasSuffix(upResp.Path, ".png") {
+		t.Fatalf("unexpected upload path: %q", upResp.Path)
+	}
+	stInfo, err := os.Stat(upResp.Path)
+	if err != nil || stInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("uploaded file mode err=%v mode=%v, want 0600", err, stInfo.Mode().Perm())
+	}
+
+	// Raw image/png upload (non-multipart)
+	reqRawUp := httptest.NewRequest(http.MethodPost, "/api/uploads/image", bytes.NewReader(pngBytes))
+	reqRawUp.Header.Set("Authorization", "Bearer "+env.token)
+	reqRawUp.Header.Set("Content-Type", "image/png")
+	recRawUp := httptest.NewRecorder()
+	env.handler.ServeHTTP(recRawUp, reqRawUp)
+	if recRawUp.Code != http.StatusOK || !strings.Contains(recRawUp.Body.String(), ".png") {
+		t.Fatalf("raw png upload = %d %s", recRawUp.Code, recRawUp.Body.String())
+	}
+
+	// Non-image upload rejected with 400
+	reqBadUp := httptest.NewRequest(http.MethodPost, "/api/uploads/image", strings.NewReader("hello plain text"))
+	reqBadUp.Header.Set("Authorization", "Bearer "+env.token)
+	reqBadUp.Header.Set("Content-Type", "text/plain")
+	recBadUp := httptest.NewRecorder()
+	env.handler.ServeHTTP(recBadUp, reqBadUp)
+	if recBadUp.Code != http.StatusBadRequest {
+		t.Fatalf("non-image upload = %d, want 400", recBadUp.Code)
+	}
+
+	// WebSocket PTY endpoint with ?token= query param
+	httpSrv := httptest.NewServer(env.handler)
+	defer httpSrv.Close()
+	wsURL := "ws" + httpSrv.URL[len("http"):] + "/ws/pty/$10?token=" + env.token + "&cols=80&rows=24"
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	wsConn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial ws with ?token=: %v", err)
+	}
+	env.ptyStub.readCh <- []byte("hello pty")
+	mt, msg, err := wsConn.Read(ctx)
+	if err != nil || mt != websocket.MessageBinary || string(msg) != "hello pty" {
+		t.Fatalf("ws read = mt=%v msg=%q err=%v", mt, string(msg), err)
+	}
+	_ = wsConn.Close(websocket.StatusNormalClosure, "done")
 }
