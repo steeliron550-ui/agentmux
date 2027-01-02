@@ -55,6 +55,7 @@
       collapsed={sidebarCollapsed}
       onToggleCollapse={() => (sidebarCollapsed = !sidebarCollapsed)}
       onResizeWidth={(w) => (sidebarWidth = w)}
+      onRequestKill={(node) => (killConfirmNode = node)}
     />
 
     <main class="main-pane">
