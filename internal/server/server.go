@@ -67,6 +67,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/continuations/{childKey}", s.handlePutContinuation)
 	s.mux.HandleFunc("DELETE /api/continuations/{avID}", s.handleDeleteContinuation)
 
+	s.mux.HandleFunc("GET /api/preferences", s.handleGetPreferences)
+	s.mux.HandleFunc("PUT /api/preferences", s.handleUpdatePreferences)
+
 	s.mux.HandleFunc("POST /api/hooks/{agent}", s.handlePostHook)
 	s.mux.HandleFunc("GET /api/events", s.handleEventsSSE)
 

@@ -573,6 +573,61 @@ func (s *Server) handleDeleteContinuation(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) handleGetPreferences(w http.ResponseWriter, r *http.Request) {
+	prefs := store.DefaultPreferences()
+	if s.deps.Store != nil {
+		loaded, err := s.deps.Store.GetPreferences(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		prefs = loaded
+	}
+
+	var profiles []provider.Profile
+	if s.deps.Registry != nil {
+		profiles = s.deps.Registry.AllProfiles()
+	}
+	if profiles == nil {
+		profiles = []provider.Profile{}
+	}
+
+	var projects []config.ProjectInfo
+	if s.deps.Projects != nil {
+		projects = append([]config.ProjectInfo(nil), s.deps.Projects.Projects...)
+	}
+	if projects == nil {
+		projects = []config.ProjectInfo{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"preferences":           prefs,
+		"profiles":              profiles,
+		"projects":              projects,
+		"agentsview_public_url": s.deps.AgentsViewPublicURL,
+	})
+}
+
+func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Store == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "store unavailable")
+		return
+	}
+	var patch map[string]any
+	if err := decodeJSONBody(r, &patch, 64<<10); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+	updated, err := s.deps.Store.UpdatePreferences(r.Context(), patch)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+// --- Helpers ---
+
 type childTargetInfo struct {
 	tmuxID        string
 	tmuxName      string
