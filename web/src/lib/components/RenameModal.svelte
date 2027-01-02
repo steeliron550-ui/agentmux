@@ -5,12 +5,14 @@
   let { node }: { node: TreeNode } = $props();
 
   let newName = $state('');
+  let fullName = $state(false);
   let submitting = $state(false);
   let errorText = $state('');
   let inputEl: HTMLInputElement | undefined = $state();
 
   $effect(() => {
     newName = node.tmux_session_name || node.title || '';
+    fullName = false;
     errorText = '';
     inputEl?.focus();
   });
@@ -24,7 +26,7 @@
     submitting = true;
     errorText = '';
     try {
-      await appStore.renameNode(node, newName.trim());
+      await appStore.renameNode(node, newName.trim(), fullName);
     } catch (err) {
       errorText = err instanceof Error ? err.message : '重命名失败';
     } finally {
@@ -62,6 +64,11 @@
       <label for="rename-input">新名称</label>
       <input id="rename-input" bind:this={inputEl} bind:value={newName} />
     </div>
+
+    <label class="checkbox-row">
+      <input type="checkbox" bind:checked={fullName} />
+      <span>完整替换会话名 (不自动追加项目前缀)</span>
+    </label>
 
     {#if errorText}
       <div class="error-box" role="alert">{errorText}</div>
@@ -148,6 +155,14 @@
     background: var(--bg-input);
     color: var(--text-primary);
     font-size: 13px;
+  }
+
+  .checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text-primary);
   }
 
   .error-box {
