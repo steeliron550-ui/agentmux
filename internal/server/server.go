@@ -75,6 +75,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/hooks/{agent}", s.handlePostHook)
 	s.mux.HandleFunc("GET /api/events", s.handleEventsSSE)
 
+	s.mux.HandleFunc("GET /ws/pty/{tmuxID}", s.handlePTYWebSocket)
+
 	s.mux.HandleFunc("/", s.handleFallback)
 }
 
