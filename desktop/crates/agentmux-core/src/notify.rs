@@ -110,3 +110,96 @@ impl NotificationRouter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_event(state: &str, ts: &str) -> StateChangedEvent {
+        StateChangedEvent {
+            node_key: "av:antigravity-cli:abc".to_string(),
+            tmux_session_id: "$12".to_string(),
+            av_session_id: "antigravity-cli:abc".to_string(),
+            title: "Refactor SSE parser".to_string(),
+            project: "agentmux".to_string(),
+            profile_id: "agy".to_string(),
+            state: state.to_string(),
+            detail: "Allow running cargo test?".to_string(),
+            unread_done: state == "done",
+            unread_count: 1,
+            should_notify: true,
+            timestamp: ts.to_string(),
+        }
+    }
+
+    #[test]
+    fn suppresses_when_window_is_focused_and_active() {
+        let mut router = NotificationRouter::new();
+        let cfg = DesktopConfig::default();
+        let ev = sample_event("waiting_input", "2026-12-11T10:00:00Z");
+
+        assert!(router.evaluate(&ev, &cfg, true).is_none());
+        // Still fires once window becomes unfocused because focused evaluation didn't mark it notified.
+        let action = router.evaluate(&ev, &cfg, false).unwrap();
+        assert!(action.show_toast);
+        assert!(action.flash_taskbar);
+        assert_eq!(action.title, "等待确认 · Refactor SSE parser");
+        assert_eq!(action.body, "[agentmux] Allow running cargo test?");
+    }
+
+    #[test]
+    fn deduplicates_by_node_key_and_timestamp() {
+        let mut router = NotificationRouter::new();
+        let cfg = DesktopConfig::default();
+        let ev = sample_event("waiting_input", "2026-12-11T10:00:00Z");
+
+        assert!(router.evaluate(&ev, &cfg, false).is_some());
+        assert!(router.evaluate(&ev, &cfg, false).is_none());
+
+        let later = sample_event("waiting_input", "2026-12-11T10:00:05Z");
+        assert!(router.evaluate(&later, &cfg, false).is_some());
+    }
+
+    #[test]
+    fn respects_notify_on_done_and_flash_taskbar_flags() {
+        let mut router = NotificationRouter::new();
+        let mut cfg = DesktopConfig {
+            notify_on_done: false,
+            flash_taskbar: false,
+            ..Default::default()
+        };
+        let done_ev = sample_event("done", "2026-12-11T10:01:00Z");
+        assert!(router.evaluate(&done_ev, &cfg, false).is_none());
+
+        cfg.notify_on_done = true;
+        let action = router.evaluate(&done_ev, &cfg, false).unwrap();
+        assert_eq!(action.title, "任务完成 · Refactor SSE parser");
+        assert!(!action.flash_taskbar);
+        assert!(action.show_toast);
+    }
+
+    #[test]
+    fn ignores_non_notifiable_states_or_should_notify_false() {
+        let mut router = NotificationRouter::new();
+        let cfg = DesktopConfig::default();
+
+        let working = sample_event("working", "2026-12-11T10:02:00Z");
+        assert!(router.evaluate(&working, &cfg, false).is_none());
+
+        let mut suppressed = sample_event("waiting_input", "2026-12-11T10:03:00Z");
+        suppressed.should_notify = false;
+        assert!(router.evaluate(&suppressed, &cfg, false).is_none());
+    }
+
+    #[test]
+    fn dedup_cache_stays_bounded() {
+        let mut router = NotificationRouter::new();
+        let cfg = DesktopConfig::default();
+        for i in 0..(MAX_DEDUP_ENTRIES + 50) {
+            let ev = sample_event("waiting_input", &format!("2026-12-11T10:00:{i:04}"));
+            assert!(router.evaluate(&ev, &cfg, false).is_some());
+        }
+        assert_eq!(router.seen_order.len(), MAX_DEDUP_ENTRIES);
+        assert_eq!(router.seen_set.len(), MAX_DEDUP_ENTRIES);
+    }
+}
